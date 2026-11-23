@@ -281,8 +281,29 @@ class RouteTable:
                 return table, {}
         if not self._has_dynamic:
             return None, {}
+        segments = _split(path)
+        # Fast path: walk straight down, preferring static segments, then the first matching parameter.
+        # That is the same order the backtracking search tries first, so when it succeeds the result is
+        # identical; only a dead end needs the full search.
         params: dict[str, str] = {}
-        found = self._walk(self._root, _split(path), 0, params)
+        node = self._root
+        for segment in segments:
+            child = node.static.get(segment)
+            if child is None:
+                if segment:
+                    for name, check, candidate in node.params:
+                        if check(segment):
+                            params[name] = segment
+                            child = candidate
+                            break
+                if child is None:
+                    break
+            node = child
+        else:
+            if node.endpoints is not None:
+                return node.endpoints, params
+        params = {}
+        found = self._walk(self._root, segments, 0, params)
         return found, params
 
     def _walk(self, node: _Node, segments: list[str], index: int, params: dict[str, str]) -> dict[str, Any] | None:

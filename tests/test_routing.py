@@ -97,3 +97,52 @@ def test_router_prefix_tags_middleware_and_include():
     assert route.param_names == ["user_id"]
     with pytest.raises(ValueError):
         Router("users")
+
+
+
+def _reference_match(table, path):
+    """The matcher as it was before the fast path: static lookup, then the full backtracking search."""
+    from flpit.stoop.routing import _split
+
+    found = table._static.get(path)
+    if found is not None:
+        return found, {}
+    if len(path) > 1 and path.endswith("/"):
+        found = table._static.get(path.rstrip("/"))
+        if found is not None:
+            return found, {}
+    if not table._has_dynamic:
+        return None, {}
+    params: dict[str, str] = {}
+    return table._walk(table._root, _split(path), 0, params), params
+
+
+def test_fast_match_agrees_with_full_search_on_random_tables():
+    import random
+
+    rng = random.Random(7)
+    pieces = ["a", "b", "c", "{x}", "{y:int}", "{z:alpha}"]
+    checked = 0
+    for _ in range(600):
+        router = Router()
+        for _ in range(rng.randint(1, 8)):
+            segments = [rng.choice(pieces) for _ in range(rng.randint(1, 4))]
+            if rng.random() < 0.2:
+                segments.append("{rest:path}")
+            names = [s for s in segments if s.startswith("{")]
+            if len(names) != len(set(names)):
+                continue
+            router.add_route("/" + "/".join(segments), endpoint)
+        try:
+            table = RouteTable(router.routes)
+        except ValueError:  # duplicate route or conflicting catch-all names
+            continue
+        for _ in range(40):
+            path = "/" + "/".join(rng.choice(["a", "b", "c", "7", "xy", ""]) for _ in range(rng.randint(0, 5)))
+            fast, fast_params = table.match(path)
+            full, full_params = _reference_match(table, path)
+            assert fast is full, (path, [r.path for r in router.routes])
+            if fast is not None:
+                assert fast_params == full_params, path
+            checked += 1
+    assert checked > 5000
