@@ -38,6 +38,7 @@ from .params import Param, Required
 __all__ = ["EndpointPlan", "compile_endpoint", "RequestValidationError", "Binder"]
 
 _MISSING: Any = object()
+_CONVERSION_ERRORS = (ValueError, TypeError, msgspec.ValidationError)
 
 
 VALIDATION_PROBLEM_TYPE = "https://tools.ietf.org/html/rfc9110#section-15.5.1"
@@ -129,9 +130,10 @@ def _is_model(annotation: Any) -> bool:
     return False
 
 
-def _converter(annotation: Any) -> Callable[[Any], Any]:
+def _converter(annotation: Any) -> Callable[[Any], Any] | None:
+    """The string -> value conversion for ``annotation``; None when the raw string is used as is."""
     if annotation is str or annotation is Any or annotation is inspect.Parameter.empty:
-        return lambda value: value
+        return None
     if annotation is bool:
         def to_bool(value: str) -> bool:
             lowered = value.lower()
@@ -335,15 +337,20 @@ def _make_getter(binder: Binder, codec: JsonCodec, services: ServiceProvider) ->
     convert = _converter(item if (binder.is_list and item is not None) else base)
     loc_source = source
 
+    def conversion_failed(raw: Any, error: Exception, errors: list[Any]) -> None:
+        message = str(error) or f"Input should be a valid {_type_name(base)}"
+        if isinstance(error, ValueError) and "invalid literal for int" in message:
+            message = "Input should be a valid integer"
+        errors.append({"loc": [loc_source, name], "msg": message, "type": "type_error", "input": raw})
+        return None
+
     def convert_value(raw: Any, errors: list[Any]) -> Any:
+        if convert is None:
+            return raw
         try:
             return convert(raw)
-        except (ValueError, TypeError, msgspec.ValidationError) as error:
-            message = str(error) or f"Input should be a valid {_type_name(base)}"
-            if isinstance(error, ValueError) and "invalid literal for int" in message:
-                message = "Input should be a valid integer"
-            errors.append({"loc": [loc_source, name], "msg": message, "type": "type_error", "input": raw})
-            return None
+        except _CONVERSION_ERRORS as error:
+            return conversion_failed(raw, error, errors)
 
     if source == "file":
         def get_file(request: Request, errors: list[Any]) -> Any:
@@ -376,12 +383,23 @@ def _make_getter(binder: Binder, codec: JsonCodec, services: ServiceProvider) ->
         return get_form
 
     if source == "path":
+        if convert is None:
+            def get_path_text(request: Request, errors: list[Any]) -> Any:
+                raw = request.path_params.get(name)
+                if raw is None:
+                    errors.append({"loc": ["path", name], "msg": "Field required", "type": "missing"})
+                return raw
+            return get_path_text
+
         def get_path(request: Request, errors: list[Any]) -> Any:
             raw = request.path_params.get(name)
             if raw is None:
                 errors.append({"loc": ["path", name], "msg": "Field required", "type": "missing"})
                 return None
-            return convert_value(raw, errors)
+            try:
+                return convert(raw)
+            except _CONVERSION_ERRORS as error:
+                return conversion_failed(raw, error, errors)
         return get_path
 
     if source == "query":
@@ -396,15 +414,21 @@ def _make_getter(binder: Binder, codec: JsonCodec, services: ServiceProvider) ->
             return get_query_list
 
         def get_query(request: Request, errors: list[Any]) -> Any:
-            if not request.scope.query_string:
-                values = None
-            else:
-                values = request.query.get(name)
+            query = request._query
+            if query is None:
+                query = request.query
+            values = query.get(name)
             if not values:
                 if required:
                     errors.append({"loc": ["query", name], "msg": "Field required", "type": "missing"})
                 return default
-            return convert_value(values[-1], errors)
+            raw = values[-1]
+            if convert is None:
+                return raw
+            try:
+                return convert(raw)
+            except _CONVERSION_ERRORS as error:
+                return conversion_failed(raw, error, errors)
         return get_query
 
     if source == "header":
