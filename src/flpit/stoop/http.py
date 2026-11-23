@@ -7,7 +7,7 @@ import os
 from collections.abc import AsyncIterable, Iterable, Mapping
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qsl
+from urllib.parse import unquote_plus
 
 from flpit.task import CancellationToken, CancellationTokenSource
 
@@ -61,6 +61,28 @@ DEFAULT_MAX_BODY_SIZE = 30 * 1024 * 1024
 # ---------------------------------------------------------------------------
 # Request
 # ---------------------------------------------------------------------------
+
+def parse_query(query_string: str) -> dict[str, list[str]]:
+    """Parse a query string like ``urllib.parse.parse_qsl(qs, keep_blank_values=True)``.
+
+    Same result, but only pairs that contain ``%`` or ``+`` pay for unquoting,
+    which most query strings never need.
+    """
+    result: dict[str, list[str]] = {}
+    for pair in query_string.split("&"):
+        if not pair:
+            continue
+        key, _, value = pair.partition("=")
+        if "%" in pair or "+" in pair:
+            key = unquote_plus(key)
+            value = unquote_plus(value)
+        bucket = result.get(key)
+        if bucket is None:
+            result[key] = [value]
+        else:
+            bucket.append(value)
+    return result
+
 
 class Request:
     """One HTTP request. Lives for the duration of a single dispatch.
@@ -129,16 +151,8 @@ class Request:
     def query(self) -> dict[str, list[str]]:
         query = self._query
         if query is None:
-            query = {}
             raw = self.scope.query_string
-            if raw:
-                for key, value in parse_qsl(raw, keep_blank_values=True):
-                    bucket = query.get(key)
-                    if bucket is None:
-                        query[key] = [value]
-                    else:
-                        bucket.append(value)
-            self._query = query
+            query = self._query = parse_query(raw) if raw else {}
         return query
 
     @property
