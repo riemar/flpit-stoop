@@ -14,7 +14,7 @@ from urllib.parse import unquote_plus
 
 from flpit.task import CancellationToken, CancellationTokenSource
 
-from ._io import IOBridge
+from ._io import OWNER, IOBridge
 
 if TYPE_CHECKING:
     from .app import Stoop
@@ -644,7 +644,22 @@ class StreamingResponse(Response):
         return self._stream(request)
 
     async def _stream(self, request: Request) -> None:
-        transport = request.proto.response_stream(self.status_code, self.headers)
+        owner = OWNER
+        if owner is None:
+            transport = request.proto.response_stream(self.status_code, self.headers)
+        else:
+            created, holder = owner.create(request.proto.response_stream, self.status_code, self.headers)
+            await created
+            transport = holder.pop()
+            del holder
+        try:
+            await self._pump(request, transport)
+        finally:
+            del transport  # freeing the transport is what ends the response body
+            if owner is not None:
+                owner.release()
+
+    async def _pump(self, request: Request, transport: Any) -> None:
         bridge = request.bridge
         token = request.cancellation_token
         content = self.content

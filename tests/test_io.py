@@ -5,7 +5,7 @@ import pytest
 from flpit.task import Task
 
 from flpit.stoop import _io
-from flpit.stoop._io import DIRECT, FlpitLoop, LoopBridge, Ready, TransportError, _Settle
+from flpit.stoop._io import DIRECT, FlpitLoop, LoopBridge, Ready, TransportError, _Owner, _Settle
 from flpit.stoop.testing import _Done, _FakeFuture
 
 
@@ -117,3 +117,15 @@ def test_done_callback_lets_go_of_its_source_once_settled():
     assert callback.source is None
     callback(future)  # a second call is a no-op
 
+
+def test_owner_creates_on_its_thread_and_hands_the_result_over():
+    owner = _Owner()
+    owner.interval = 0.05
+    created, holder = owner.create(lambda a, b: (threading.current_thread().name, a + b), 1, 2)
+    created.wait(5)
+    assert holder.pop() == ("stoop-owner", 3)
+    failed, holder = owner.create(lambda: 1 / 0)
+    with pytest.raises(TransportError, match="ZeroDivisionError"):
+        failed.result()
+    assert holder == []
+    owner.release()

@@ -23,11 +23,14 @@ inline without creating a task.
 """
 from __future__ import annotations
 
+import sysconfig
+import threading
+from queue import Empty, SimpleQueue
 from typing import Any
 
 from flpit.task import TaskCompletionSource
 
-__all__ = ["IOBridge", "DirectBridge", "LoopBridge", "FlpitLoop", "Ready", "TransportError"]
+__all__ = ["IOBridge", "DirectBridge", "LoopBridge", "FlpitLoop", "Ready", "TransportError", "OWNER"]
 
 
 class TransportError(ConnectionError):
@@ -242,3 +245,72 @@ class FlpitLoop:
     def is_closed(self) -> bool:
         return False
 
+
+class _Owner:
+    """A thread that owns Granian objects whose *deallocation* has an effect.
+
+    Granian ends a streamed response body when its transport object is freed; there is
+    no explicit close. On free-threaded CPython, a reference taken on the creating
+    thread and dropped on another one is handed back to the creating thread, which
+    frees the object only the next time it runs Python code. A parked flpit worker
+    may not do that for many seconds, leaving the client waiting for the end of the
+    body. So such objects are created here, and ``release()`` wakes this thread after
+    the last reference is gone, which frees them immediately. A periodic wake bounds
+    whatever is released without a ``release()`` call (an aborted stream, say).
+    """
+
+    interval = 1.0
+
+    def __init__(self) -> None:
+        self._queue: SimpleQueue[Any] = SimpleQueue()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def create(self, function: Any, *args: Any) -> tuple[Any, list[Any]]:
+        """Call ``function(*args)`` on the owner thread.
+
+        Returns a task that completes when the call is done, and a list that then
+        holds the result: the caller pops it, so no task or frame keeps it alive.
+        """
+        if self._thread is None:
+            self._start()
+        source: TaskCompletionSource[None] = TaskCompletionSource()
+        holder: list[Any] = []
+        self._queue.put((function, args, holder, source))
+        return source.task, holder
+
+    def release(self) -> None:
+        """Wake the owner thread: references dropped elsewhere are freed now."""
+        self._queue.put(None)
+
+    def _start(self) -> None:
+        with self._lock:
+            if self._thread is None:
+                thread = threading.Thread(target=self._run, name="stoop-owner", daemon=True)
+                thread.start()
+                self._thread = thread
+
+    def _run(self) -> None:
+        get = self._queue.get
+        interval = self.interval
+        while True:
+            try:
+                item = get(timeout=interval)
+            except Empty:
+                continue  # running bytecode is what frees objects handed back to this thread
+            if item is None:
+                continue
+            function, args, holder, source = item
+            del item
+            try:
+                holder.append(function(*args))
+            except BaseException as error:  # noqa: BLE001 - reported to the caller
+                fresh = _fresh(error)
+                source.try_set_exception(fresh if isinstance(fresh, Exception) else RuntimeError(repr(fresh)))
+            else:
+                source.try_set_result(None)
+            del function, args, holder, source
+
+
+#: Only needed where objects are freed by their owning thread (free-threaded builds).
+OWNER: _Owner | None = _Owner() if sysconfig.get_config_var("Py_GIL_DISABLED") else None
