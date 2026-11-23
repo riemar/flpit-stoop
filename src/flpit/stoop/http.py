@@ -151,8 +151,7 @@ class _BodyRateWatch:
         if self.expired:
             self.bridge.cancel(awaitable)
             raise RequestTimeoutError()
-        done = getattr(awaitable, "done", None)
-        if done is None or done():
+        if getattr(awaitable, "add_done_callback", None) is None or awaitable.done():
             return await self.bridge.wait(awaitable)  # data already here: nothing to watch
         due = self.deadline(received)
         if due <= time.monotonic():
@@ -171,6 +170,9 @@ class _BodyRateWatch:
                 raise RequestTimeoutError() from None
             raise
         finally:
+            # The failed task holds the exception, whose traceback holds this frame: a cycle
+            # only the cyclic GC would free, and it would keep the Granian read alive with it.
+            del waiting
             _HEARTBEAT.discard(self)
             self.pending = None
             self.due = float("inf")
