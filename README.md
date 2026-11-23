@@ -140,7 +140,7 @@ with Server(app, host="0.0.0.0", port=8000,
 
 ### stoop vs. standard FastAPI
 
-`uv run --group bench python bench/compare_fastapi.py` compares stoop with the stack most FastAPI apps run on: `fastapi[standard]` served by uvicorn with uvloop and httptools, which is what `fastapi run` uses. All versions are the latest releases: FastAPI 0.165.0, uvicorn 0.54.0, uvloop 0.23.0, pydantic 2.14.4, starlette 1.10.0.
+`uv run --group bench python bench/compare_fastapi.py` (options and setup in [`bench/README.md`](bench/README.md)) compares stoop with the stack most FastAPI apps run on: `fastapi[standard]` served by uvicorn with uvloop and httptools, which is what `fastapi run` uses. All versions are the latest releases: FastAPI 0.165.0, uvicorn 0.54.0, uvloop 0.23.0, pydantic 2.14.4, starlette 1.10.0.
 
 Both apps implement the same endpoints the idiomatic way for each framework (dataclasses for stoop, pydantic models for FastAPI; `def` endpoints for sync, `async def` for async). Access logs are off on both. Each cell is the median of 3 runs of 4 s with 32 keep-alive connections.
 
@@ -162,6 +162,15 @@ The endpoints are: `plaintext` returns a fixed string, `json` returns one object
 
 * The biggest gaps are on sync `def` endpoints. FastAPI sends each one through anyio's thread pool and back to the event loop. stoop runs them in a single pool work item with no coroutine.
 * On `async def` endpoints FastAPI is at its best, because the request stays on the event loop, and stoop is still about 2× faster.
+
+**With a native load generator.** The tables above were measured with the Python load generator. A later run on the same 2-vCPU sandbox used `oha` (Python 3.14t, 64 connections, 3 s, 1 round), with the server pinned to one core and `oha` to the other:
+
+| req/s · 1 server core | plaintext | json | async | params |
+|---|---:|---:|---:|---:|
+| flpit-stoop | 54,234 | 43,380 | 25,024 | 34,408 |
+| FastAPI + uvicorn | 5,158 | 3,558 | 9,819 | 2,849 |
+
+p99 latency was 2.5–4.9 ms for flpit-stoop and 10–45 ms for FastAPI. For real hardware see [`bench/README.md`](bench/README.md).
 
 **Caveats.** These numbers come from a **2-vCPU sandbox**. The Python load generator runs on the same CPUs and tops out at about 35k req/s, so it caps stoop's numbers. Without a network, an in-process microbenchmark of stoop's dispatcher alone reaches about 90–120k req/s. Treat the table as a relative comparison, and rerun it on your own hardware with a native load tool such as `wrk` or `oha` for absolute numbers.
 

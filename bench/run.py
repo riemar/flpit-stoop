@@ -8,7 +8,6 @@ import time
 sys.path.insert(0, os.path.dirname(__file__))
 from loadgen import run  # noqa: E402
 
-SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 4.0
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -44,6 +43,7 @@ def serve(kind, port):
 
 
 def main():
+    seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 4.0
     kinds = ["stoop-direct", "stoop-rsgi"]
     try:
         import fastapi  # noqa: F401
@@ -51,7 +51,7 @@ def main():
     except ImportError:
         pass
     print(f"python {sys.version.split()[0]} gil={getattr(sys, '_is_gil_enabled', lambda: True)()} "
-          f"cpus={os.cpu_count()} duration={SECONDS}s, 1 loadgen process x 32 connections")
+          f"cpus={os.cpu_count()} duration={seconds}s, 1 loadgen process x 32 connections")
     print(f"{'host':<22}{'/plaintext':>12}{'/json':>12}{'/async':>12}")
     for kind in kinds:
         port = free_port()
@@ -59,7 +59,7 @@ def main():
         try:
             wait(port)
             run("127.0.0.1", port, "/json", 1.0)  # warm-up
-            row = [run("127.0.0.1", port, path, SECONDS) for path in ("/plaintext", "/json", "/async")]
+            row = [run("127.0.0.1", port, path, seconds) for path in ("/plaintext", "/json", "/async")]
             print(f"{kind:<22}" + "".join(f"{r:>12.0f}" for r in row))
         finally:
             proc.terminate()

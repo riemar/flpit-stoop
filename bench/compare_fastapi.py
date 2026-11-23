@@ -1,64 +1,235 @@
-"""stoop vs. standard FastAPI (fastapi[standard]: uvicorn + uvloop + httptools).
+"""flpit-stoop vs. standard FastAPI (fastapi[standard]: uvicorn + uvloop + httptools).
 
-    uv run --group bench python bench/compare_fastapi.py [seconds] [rounds]
+    uv run --group bench python bench/compare_fastapi.py                 # auto-detects oha / wrk
+    uv run --group bench python bench/compare_fastapi.py --server-cpus 0-3 --client-cpus 4-7
+    UV_PROJECT_ENVIRONMENT=.venv-3.13 uv run --group bench --python 3.13 python bench/compare_fastapi.py
 
-Each server runs in its own process; every cell is the median of `rounds` runs.
-Access logs are off everywhere (uvicorn's default access log would cost FastAPI more).
+Each server runs in its own process. With --server-cpus/--client-cpus (Linux, needs
+`taskset`) the server and the load generator are pinned to separate cores so they do
+not compete. Every cell is the median of --rounds runs. Access logs are off everywhere.
+See bench/README.md.
 """
+from __future__ import annotations
+
+import argparse
+import json
 import os
+import re
+import shutil
 import statistics
 import subprocess
 import sys
+import time
+from dataclasses import asdict, dataclass
 
 sys.path.insert(0, os.path.dirname(__file__))
-from loadgen import run  # noqa: E402
+from loadgen import run as python_loadgen  # noqa: E402
 from run import free_port, wait  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PATHS = ("/plaintext", "/json", "/async", "/items/42?q=ab&limit=3")
-LABELS = ("plaintext", "json", "async", "params")
+ENDPOINTS = {
+    "plaintext": "/plaintext",
+    "json": "/json",
+    "async": "/async",
+    "params": "/items/42?q=ab&limit=3",
+}
 
 
-def command(kind, port):
+@dataclass
+class Sample:
+    rps: float
+    p50_ms: float | None = None
+    p99_ms: float | None = None
+    errors: int = 0
+
+
+# -- load generators ----------------------------------------------------------------------
+
+def _pin(cpus: str | None) -> list[str]:
+    return ["taskset", "-c", cpus] if cpus else []
+
+
+def run_oha(url: str, seconds: float, connections: int, cpus: str | None) -> Sample:
+    base = [*_pin(cpus), "oha", "-z", f"{seconds}s", "-c", str(connections), "--no-tui"]
+    result = subprocess.run([*base, "--output-format", "json", url], capture_output=True, text=True)
+    if result.returncode != 0:  # older oha releases spell it --json
+        result = subprocess.run([*base, "--json", url], capture_output=True, text=True, check=True)
+    data = json.loads(result.stdout)
+    summary = data["summary"]
+    percentiles = data.get("latencyPercentiles") or {}
+    codes = data.get("statusCodeDistribution") or {}
+    errors = sum(count for code, count in codes.items() if str(code) != "200")
+    # Requests still in flight when the -z duration ends are reported as aborted; they are not server errors.
+    errors += sum(count for kind, count in (data.get("errorDistribution") or {}).items()
+                  if "deadline" not in kind)
+
+    def ms(key: str) -> float | None:
+        value = percentiles.get(key)
+        return None if value is None else value * 1000
+
+    return Sample(summary["requestsPerSec"], ms("p50"), ms("p99"), errors)
+
+
+_WRK_UNITS = {"us": 0.001, "ms": 1.0, "s": 1000.0}
+
+
+def run_wrk(url: str, seconds: float, connections: int, cpus: str | None) -> Sample:
+    threads = max(1, min(connections, len(_expand(cpus)) if cpus else (os.cpu_count() or 2) // 2))
+    result = subprocess.run(
+        [*_pin(cpus), "wrk", "-t", str(threads), "-c", str(connections), "-d", f"{int(seconds)}s", "--latency", url],
+        capture_output=True, text=True, check=True,
+    )
+    out = result.stdout
+    rps = float(re.search(r"Requests/sec:\s+([\d.]+)", out).group(1))
+
+    def percentile(name: str) -> float | None:
+        match = re.search(rf"^\s*{name}%\s+([\d.]+)(us|ms|s)\s*$", out, re.MULTILINE)
+        return float(match.group(1)) * _WRK_UNITS[match.group(2)] if match else None
+
+    errors = 0
+    non2xx = re.search(r"Non-2xx or 3xx responses:\s+(\d+)", out)
+    if non2xx:
+        errors += int(non2xx.group(1))
+    socket_errors = re.search(r"Socket errors: connect (\d+), read (\d+), write (\d+), timeout (\d+)", out)
+    if socket_errors:
+        errors += sum(int(g) for g in socket_errors.groups())
+    return Sample(rps, percentile("50"), percentile("99"), errors)
+
+
+def run_python(url: str, seconds: float, connections: int, cpus: str | None) -> Sample:
+    if cpus:
+        os.sched_setaffinity(0, _expand(cpus))  # inherited by the loadgen processes
+    match = re.match(r"http://([^:/]+):(\d+)(.*)", url)
+    host, port, path = match.group(1), int(match.group(2)), match.group(3)
+    processes = max(1, len(_expand(cpus))) if cpus else 1
+    rps = python_loadgen(host, port, path, seconds, processes=processes, connections=max(1, connections // processes))
+    return Sample(rps)
+
+
+TOOLS = {"oha": run_oha, "wrk": run_wrk, "python": run_python}
+
+
+def pick_tool(requested: str) -> str:
+    if requested != "auto":
+        if requested != "python" and shutil.which(requested) is None:
+            sys.exit(f"{requested} is not installed (see bench/README.md)")
+        return requested
+    for tool in ("oha", "wrk"):
+        if shutil.which(tool):
+            return tool
+    print("note: neither oha nor wrk found; using the Python load generator, which caps results "
+          "(see bench/README.md)\n", file=sys.stderr)
+    return "python"
+
+
+def _expand(cpus: str | None) -> set[int]:
+    result: set[int] = set()
+    for part in (cpus or "").split(","):
+        if not part:
+            continue
+        start, _, end = part.partition("-")
+        result.update(range(int(start), int(end or start) + 1))
+    return result
+
+
+# -- servers ------------------------------------------------------------------------------
+
+def server_command(kind: str, port: int, args: argparse.Namespace) -> list[str]:
     py = sys.executable
-    if kind == "stoop (direct host)":
-        return [py, "-c", "from apps import stoop_app; from flpit.stoop.server import Server; "
-                          f"Server(stoop_app(), port={port}).serve_forever()"]
-    workers = 2 if kind.endswith("2 workers") else 1
-    return [py, "-m", "uvicorn", "apps:fastapi", "--port", str(port), "--workers", str(workers),
-            "--log-level", "warning", "--no-access-log"]
+    if kind == "flpit-stoop":
+        code = ("from apps import stoop_app; from flpit.stoop.server import Server; "
+                f"Server(stoop_app(), port={port}, runtime_threads={args.runtime_threads}, "
+                f"backlog=4096).serve_forever()")
+        return [*_pin(args.server_cpus), py, "-c", code]
+    workers = args.workers if kind.endswith("workers") else 1
+    return [*_pin(args.server_cpus), py, "-m", "uvicorn", "apps:fastapi", "--port", str(port),
+            "--workers", str(workers), "--log-level", "warning", "--no-access-log", "--backlog", "4096"]
 
 
-def main():
-    seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 4.0
-    rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--tool", choices=("auto", "oha", "wrk", "python"), default="auto")
+    parser.add_argument("--duration", type=float, default=10.0, help="seconds per measurement")
+    parser.add_argument("--rounds", type=int, default=3, help="measurements per cell (median is reported)")
+    parser.add_argument("--connections", type=int, default=64)
+    parser.add_argument("--server-cpus", help="pin servers, e.g. 0-3 (Linux, needs taskset)")
+    parser.add_argument("--client-cpus", help="pin the load generator, e.g. 4-7")
+    parser.add_argument("--workers", type=int, help="uvicorn processes for the multi-worker variant "
+                                                    "(default: number of server CPUs)")
+    parser.add_argument("--runtime-threads", type=int, help="Granian I/O threads for flpit-stoop "
+                                                            "(default: half the server CPUs, at least 1)")
+    parser.add_argument("--endpoints", default=",".join(ENDPOINTS), help="comma-separated subset")
+    parser.add_argument("--output", help="also write the raw results as JSON to this file")
+    args = parser.parse_args()
+
+    if (args.server_cpus or args.client_cpus) and shutil.which("taskset") is None:
+        sys.exit("CPU pinning needs taskset (Linux, util-linux). Drop --server-cpus/--client-cpus elsewhere.")
+    server_cpu_count = len(_expand(args.server_cpus)) if args.server_cpus else (os.cpu_count() or 2)
+    args.workers = args.workers or server_cpu_count
+    args.runtime_threads = args.runtime_threads or max(1, server_cpu_count // 2)
+    endpoints = {name: ENDPOINTS[name] for name in args.endpoints.split(",")}
+    tool = pick_tool(args.tool)
+    measure = TOOLS[tool]
+
     import fastapi
+    import granian
     import uvicorn
     gil = getattr(sys, "_is_gil_enabled", lambda: True)()
     print(f"python {sys.version.split()[0]} (gil={'on' if gil else 'off'}), cpus={os.cpu_count()}, "
-          f"fastapi {fastapi.__version__}, uvicorn {uvicorn.__version__}, {seconds}s x {rounds} rounds, "
-          "1 loadgen process x 32 keep-alive connections")
-    kinds = ["stoop (direct host)", "FastAPI + uvicorn", "FastAPI + uvicorn, 2 workers"]
-    results = {}
+          f"server cpus={args.server_cpus or 'all'}, client cpus={args.client_cpus or 'all'}")
+    print(f"flpit-stoop on granian {granian.__version__} (runtime threads {args.runtime_threads}) | "
+          f"fastapi {fastapi.__version__} on uvicorn {uvicorn.__version__} | load: {tool}, "
+          f"{args.connections} connections, {args.duration}s x {args.rounds} rounds")
+
+    kinds = ["flpit-stoop", "FastAPI + uvicorn"]
+    if args.workers > 1:
+        kinds.append(f"FastAPI + uvicorn, {args.workers} workers")
+    results: dict[str, dict[str, Sample]] = {}
     for kind in kinds:
         port = free_port()
-        proc = subprocess.Popen(command(kind, port), cwd=HERE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(server_command(kind, port, args), cwd=HERE,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             wait(port)
-            for path in PATHS:
-                run("127.0.0.1", port, path, 1.0)  # warm-up
-            results[kind] = [statistics.median(run("127.0.0.1", port, path, seconds) for _ in range(rounds))
-                             for path in PATHS]
+            time.sleep(0.5)
+            results[kind] = {}
+            for name, path in endpoints.items():
+                url = f"http://127.0.0.1:{port}{path}"
+                measure(url, min(3.0, args.duration), args.connections, args.client_cpus)  # warm-up
+                samples = [measure(url, args.duration, args.connections, args.client_cpus)
+                           for _ in range(args.rounds)]
+                median = statistics.median(s.rps for s in samples)
+                chosen = min(samples, key=lambda s: abs(s.rps - median))
+                results[kind][name] = Sample(median, chosen.p50_ms, chosen.p99_ms, sum(s.errors for s in samples))
+                print(f"  {kind:<32} {name:<10} {median:>12,.0f} req/s", flush=True)
         finally:
-            proc.terminate()
-            proc.wait(10)
-    print("\n| req/s | " + " | ".join(LABELS) + " |")
-    print("|---|" + "---:|" * len(LABELS))
-    base = results["FastAPI + uvicorn"]
+            process.terminate()
+            process.wait(15)
+
+    names = list(endpoints)
+    print("\n| req/s | " + " | ".join(names) + " |")
+    print("|---|" + "---:|" * len(names))
     for kind, row in results.items():
-        print(f"| {kind} | " + " | ".join(f"{v:,.0f}" for v in row) + " |")
-    print("| **stoop ÷ FastAPI (1 worker)** | " + " | ".join(
-        f"**{a / b:.1f}×**" for a, b in zip(results['stoop (direct host)'], base, strict=True)) + " |")
+        print(f"| {kind} | " + " | ".join(f"{row[n].rps:,.0f}" for n in names) + " |")
+    base = results["FastAPI + uvicorn"]
+    print("| **flpit-stoop ÷ FastAPI (1 worker)** | " + " | ".join(
+        f"**{results['flpit-stoop'][n].rps / base[n].rps:.1f}×**" for n in names) + " |")
+    if any(s.p99_ms is not None for row in results.values() for s in row.values()):
+        print("\n| p50 / p99 latency (ms) | " + " | ".join(names) + " |")
+        print("|---|" + "---:|" * len(names))
+        for kind, row in results.items():
+            print(f"| {kind} | " + " | ".join(
+                f"{row[n].p50_ms:.2f} / {row[n].p99_ms:.2f}" if row[n].p99_ms is not None else "–"
+                for n in names) + " |")
+    errors = {kind: sum(s.errors for s in row.values()) for kind, row in results.items()}
+    if any(errors.values()):
+        print(f"\nwarning: non-200 responses or socket errors: {errors}")
+    if args.output:
+        with open(args.output, "w") as handle:
+            json.dump({"python": sys.version, "gil": gil, "tool": tool, "args": vars(args),
+                       "results": {k: {n: asdict(s) for n, s in row.items()} for k, row in results.items()}},
+                      handle, indent=2)
+        print(f"\nraw results written to {args.output}")
 
 
 if __name__ == "__main__":
