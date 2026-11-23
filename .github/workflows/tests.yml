@@ -1,0 +1,66 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Ruff
+        run: uvx ruff check src tests bench examples
+
+  test:
+    name: py${{ matrix.python-version }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux only for now: private-repo minutes are limited (macOS/Windows are billed higher).
+        os: [ubuntu-latest]
+        python-version: ["3.13", "3.14t"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # On a free-threaded build this shows whether an import (granian, msgspec, flpit) re-enabled the GIL.
+      - name: Interpreter info
+        run: >-
+          uv run --frozen python -c "import sys, sysconfig, granian, flpit, flpit.stoop as s;
+          ft = bool(sysconfig.get_config_var('Py_GIL_DISABLED'));
+          gil = getattr(sys, '_is_gil_enabled', lambda: True)();
+          print(sys.version);
+          print('free-threaded build:', ft, '| GIL enabled after imports:', gil);
+          print('flpit', flpit.__version__, '| granian', granian.__version__, '| flpit-stoop', s.__version__)"
+
+      - name: Tests
+        run: uv run --frozen pytest -q
+
+      - name: Build and check distribution
+        run: |
+          uv build
+          uvx twine check --strict dist/*

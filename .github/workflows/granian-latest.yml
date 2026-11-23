@@ -1,0 +1,37 @@
+# The direct host uses Granian internals, so flpit-stoop pins granian <2.9.
+# This job runs the tests against the newest Granian release (ignoring the pin)
+# to find out early when an update would break it. A failure here is a warning, not a broken build.
+name: granian-latest
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"  # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: newest granian / py${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14t"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies, then upgrade Granian past the pin
+        run: |
+          uv sync --frozen
+          uv pip install --upgrade granian
+          uv run --no-sync python -c "import granian; print('granian', granian.__version__)"
+
+      - name: Tests
+        run: uv run --no-sync pytest -q
