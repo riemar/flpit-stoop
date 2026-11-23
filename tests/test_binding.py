@@ -15,8 +15,10 @@ from flpit.stoop import (
     FromKeyedServices,
     FromServices,
     Header,
+    JSONResponse,
     Query,
     Request,
+    RequestValidationError,
     ServiceCollection,
     ServiceScope,
     Stoop,
@@ -131,9 +133,8 @@ def test_path_types_date_uuid_enum(client):
     body = client.get(f"/typed/2026-11-23/{uid}/blue").json()
     assert body == {"when": "2026-11-23", "uid": str(uid), "color": "blue"}
     response = client.get(f"/typed/not-a-date/{uid}/green")
-    assert response.status_code == 422
-    locs = [e["loc"] for e in response.json()["errors"]]
-    assert locs == [["path", "when"], ["path", "color"]]
+    assert response.status_code == 400
+    assert list(response.json()["errors"]) == ["when", "color"]
 
 
 def test_query_defaults_conversion_and_lists(client):
@@ -148,21 +149,29 @@ def test_query_defaults_conversion_and_lists(client):
 
 def test_query_errors_are_collected(client):
     response = client.get("/query?limit=abc&flag=maybe&ids=1&ids=x")
-    assert response.status_code == 422
+    assert response.status_code == 400
     problem = response.json()
-    assert problem["status"] == 422
     assert response.headers["content-type"] == "application/problem+json"
-    locs = [tuple(e["loc"]) for e in problem["errors"]]
-    assert locs == [("query", "q"), ("query", "limit"), ("query", "flag"), ("query", "ids")]
-    assert problem["errors"][0]["type"] == "missing"
+    # ASP.NET Core ValidationProblemDetails shape: field name -> list of messages
+    assert problem == {
+        "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+        "title": "One or more validation errors occurred.",
+        "status": 400,
+        "errors": {
+            "q": ["Field required"],
+            "limit": ["Input should be a valid integer"],
+            "flag": ["Input should be a valid boolean"],
+            "ids": ["Input should be a valid integer"],
+        },
+    }
 
 
 def test_headers_and_cookies(client):
     body = client.get("/headers", headers={"User-Agent": "pytest", "X-Trace": "1, 2", "Cookie": "a=1; session=abc"}).json()
     assert body == {"ua": "pytest", "trace": [1, 2], "session": "abc"}
     response = client.get("/headers")
-    assert response.status_code == 422
-    assert response.json()["errors"][0]["loc"] == ["header", "user-agent"]
+    assert response.status_code == 400
+    assert list(response.json()["errors"]) == ["user-agent"]
 
 
 def test_dataclass_body_uses_flpit_json_naming(client):
@@ -180,13 +189,13 @@ def test_list_of_dataclasses_body(client):
 
 def test_invalid_and_missing_body(client):
     response = client.post("/person", json={"firstName": "Ada", "age": "old"})
-    assert response.status_code == 422
-    assert response.json()["errors"][0]["loc"] == ["body"]
+    assert response.status_code == 400
+    assert list(response.json()["errors"]) == ["person"]
     response = client.post("/person", content=b"{not json")
-    assert response.status_code == 422
+    assert response.status_code == 400
     response = client.post("/person")
-    assert response.status_code == 422
-    assert response.json()["errors"][0]["type"] == "missing"
+    assert response.status_code == 400
+    assert response.json()["errors"] == {"person": ["Field required"]}
     assert client.post("/optional-body").json() == {"present": False}
 
 
@@ -227,3 +236,21 @@ def test_two_body_parameters_rejected():
 
     with pytest.raises(TypeError, match="only one body"):
         app.startup()
+
+
+def test_validation_details_stay_available_for_custom_handlers():
+    app = Stoop()
+
+    @app.exception_handler(RequestValidationError)
+    def custom(request, error):
+        return JSONResponse({"details": [{"loc": d["loc"], "type": d["type"]} for d in error.details]}, 400)
+
+    @app.get("/n")
+    def n(count: int, page: int = 1) -> dict:
+        return {}
+
+    with TestClient(app) as client:
+        assert client.get("/n?page=x").json() == {"details": [
+            {"loc": ["query", "count"], "type": "missing"},
+            {"loc": ["query", "page"], "type": "type_error"},
+        ]}

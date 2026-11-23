@@ -14,7 +14,7 @@ Parameter sources (first match wins, explicit markers override inference):
 
 Values from the path, query string and headers are converted with
 ``msgspec.convert(..., strict=False)``; every failure is collected and reported
-together as one 422 problem response.
+together as one 400 validation problem response (ASP.NET Core's ``ValidationProblemDetails`` shape).
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from flpit.task import CancellationToken
 
 from .di import FromKeyedServices, ServiceProvider, ServiceScope
 from .forms import UploadFile
-from .http import HTTPException, Request
+from .http import HTTPException, ProblemDetails, Request
 from .json import DecodeError, JsonCodec, is_scalar
 from .params import Param, Required
 
@@ -40,10 +40,26 @@ __all__ = ["EndpointPlan", "compile_endpoint", "RequestValidationError", "Binder
 _MISSING: Any = object()
 
 
+VALIDATION_PROBLEM_TYPE = "https://tools.ietf.org/html/rfc9110#section-15.5.1"
+VALIDATION_PROBLEM_TITLE = "One or more validation errors occurred."
+
+
 class RequestValidationError(HTTPException):
-    def __init__(self, errors: list[dict[str, Any]]) -> None:
-        self.errors = errors
-        super().__init__(422, "One or more validation errors occurred.", errors=errors)
+    """Binding failed. Rendered like ASP.NET Core's ``ValidationProblemDetails``:
+
+    400, ``errors`` maps each parameter name to its messages. The individual
+    errors (with source location and kind) stay available as ``details``.
+    """
+
+    def __init__(self, details: list[dict[str, Any]]) -> None:
+        self.details = details
+        self.errors: dict[str, list[str]] = {}
+        for item in details:
+            self.errors.setdefault(str(item["loc"][-1]), []).append(item["msg"])
+        super().__init__(400, None, errors=self.errors)
+
+    def to_problem(self) -> ProblemDetails:
+        return ProblemDetails(400, VALIDATION_PROBLEM_TITLE, type=VALIDATION_PROBLEM_TYPE, errors=self.errors)
 
 
 @dataclass(slots=True)
@@ -300,7 +316,7 @@ def _make_getter(binder: Binder, codec: JsonCodec, services: ServiceProvider) ->
 
     if source == "body":
         decode = codec.decoder_for(base)
-        loc = ["body"]
+        loc = ["body", binder.name]
 
         def get_body(request: Request, errors: list[Any]) -> Any:
             body = request._body

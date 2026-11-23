@@ -152,8 +152,8 @@ def test_form_fields_also_accept_multipart(client):
 
 def test_form_validation_errors(client):
     response = client.post("/login", data={"age": "old"})
-    assert response.status_code == 422
-    assert [e["loc"] for e in response.json()["errors"]] == [["form", "username"], ["form", "age"]]
+    assert response.status_code == 400
+    assert list(response.json()["errors"]) == ["username", "age"]
     assert client.post("/login", json={"username": "x"}).status_code == 415
 
 
@@ -168,9 +168,9 @@ def test_single_and_optional_file(client):
 
 def test_missing_file_and_field_instead_of_file(client):
     response = client.post("/upload", data={"title": "x"}, files={"other": ("a", b"")})
-    assert response.status_code == 422 and response.json()["errors"][0]["loc"] == ["form", "file"]
+    assert response.status_code == 400 and response.json()["errors"] == {"file": ["Field required"]}
     response = client.post("/upload", data={"file": "not a file"}, files={"x": ("a", b"")})
-    assert response.status_code == 422 and response.json()["errors"][0]["msg"] == "Expected a file upload"
+    assert response.status_code == 400 and response.json()["errors"] == {"file": ["Expected a file upload"]}
 
 
 def test_multiple_files_and_list_fields(client):

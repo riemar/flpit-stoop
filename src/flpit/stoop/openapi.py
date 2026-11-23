@@ -123,9 +123,10 @@ def build_openapi(app: Stoop) -> dict[str, Any]:
                              lambda s, r=response: r["content"]["application/json"].__setitem__("schema", s))
             operation["responses"][status] = response
             if validates:
-                operation["responses"]["422"] = {
+                operation["responses"]["400"] = {
                     "description": "Validation Error",
-                    "content": {"application/problem+json": {"schema": {"$ref": _REF.format(name="ProblemDetails")}}},
+                    "content": {"application/problem+json": {
+                        "schema": {"$ref": _REF.format(name="ValidationProblemDetails")}}},
                 }
             for code, extra in route.responses.items():
                 operation["responses"][str(code)] = extra
@@ -147,14 +148,16 @@ def build_openapi(app: Stoop) -> dict[str, Any]:
                 schemas.append(one)
         for (_, assign), schema in zip(pending, schemas, strict=True):
             assign(schema)
-    components.setdefault("ProblemDetails", {
+    components.setdefault("ValidationProblemDetails", {
         "type": "object",
         "properties": {
             "type": {"type": "string"},
             "title": {"type": "string"},
             "status": {"type": "integer"},
-            "detail": {},
-            "errors": {"type": "array", "items": {"type": "object"}},
+            "errors": {
+                "type": "object",
+                "additionalProperties": {"type": "array", "items": {"type": "string"}},
+            },
         },
     })
     # flpit's generated structs carry a module-qualified name; keep the dataclass name readable.

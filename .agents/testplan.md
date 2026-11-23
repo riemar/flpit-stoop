@@ -255,12 +255,11 @@ Each mismatch gets exactly one class:
 | Uploads | held in memory, bounded by the body limit | large forms buffered to disk | observable only through memory use (`PLATFORM` until streaming uploads exist) |
 | Default-valued JSON fields | omitted (flpit.json default handling) | included | flpit.json default; configurable |
 
-**Open decisions (gold standard and stoop differ today, not yet decided):**
+**Aligned with the gold standard (decided):**
 
-- **Validation failures.** stoop answers 422 with `errors` as a list of `{loc, msg, type}`. ASP.NET Core answers
-  400 with `errors` as an object mapping each field to a list of messages, titled "One or more validation errors
-  occurred." stoop's current shape came from FastAPI, which carries no weight. Either align with the gold
-  standard or record a reasoned deviation.
+- **Validation failures:** 400, `type` `https://tools.ietf.org/html/rfc9110#section-15.5.1`, title "One or more
+  validation errors occurred.", `errors` maps each parameter name to its messages. Message texts are stoop's own
+  and are not compared. (FastAPI answers 422 with a list. That difference is `FASTAPI_INFO`.)
 
 ---
 

@@ -204,7 +204,7 @@ def test_404_and_validation(server):
     response.read()
     c.request("GET", "/sleep?ms=abc")
     response = c.getresponse()
-    assert response.status == 422
+    assert response.status == 400
     response.read()
 
 

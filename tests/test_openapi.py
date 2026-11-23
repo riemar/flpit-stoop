@@ -64,7 +64,8 @@ def test_openapi_document():
     assert params["verbose"]["required"] is False and params["verbose"]["schema"]["default"] is False
     assert params["trace"]["in"] == "header" and params["trace"]["description"] == "trace id"
     assert get["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Pet"}
-    assert "422" in get["responses"]
+    assert get["responses"]["400"]["content"]["application/problem+json"]["schema"] == {
+        "$ref": "#/components/schemas/ValidationProblemDetails"}
 
     post = doc["paths"]["/pets"]["post"]
     assert post["requestBody"]["required"] is True
@@ -86,7 +87,8 @@ def test_openapi_document():
     assert set(schemas["Pet"]["properties"]) == {"petId", "petName", "tags"}
     assert schemas["Pet"]["required"] == ["petId", "petName"]
     assert set(schemas["Tag"]["properties"]) == {"tagName"}
-    assert "ProblemDetails" in schemas
+    assert schemas["ValidationProblemDetails"]["properties"]["errors"]["additionalProperties"] == {
+        "type": "array", "items": {"type": "string"}}
 
 
 def test_swagger_ui_page_and_disabling():
