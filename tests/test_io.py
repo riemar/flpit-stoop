@@ -4,7 +4,8 @@ import threading
 import pytest
 from flpit.task import Task
 
-from flpit.stoop._io import DIRECT, FlpitLoop, LoopBridge, Ready
+from flpit.stoop import _io
+from flpit.stoop._io import DIRECT, FlpitLoop, LoopBridge, Ready, TransportError, _Settle
 from flpit.stoop.testing import _Done, _FakeFuture
 
 
@@ -19,7 +20,8 @@ def test_ready_and_completed_awaitables_do_not_suspend():
     # Granian's Empty/Done/Err awaitables (no add_done_callback) are drained inline
     assert isinstance(DIRECT.wait(_Done(3)), Ready)
     assert Task.run(await_it(DIRECT.wait(_Done(3)))).result() == 3
-    with pytest.raises(KeyError):
+    # transport errors come back as fresh TransportErrors (see test_transport_errors_are_fresh)
+    with pytest.raises(TransportError, match="KeyError: 'k'"):
         Task.run(await_it(DIRECT.wait(_Done(error=KeyError("k"))))).result()
     future = _FakeFuture()
     future.set_result("done")
@@ -87,3 +89,31 @@ def test_flpit_loop_runs_callbacks_inline_and_reports_errors():
     assert seen == [1, 2]
     assert isinstance(errors[0], RuntimeError)
     assert shim.is_running() and not shim.is_closed()
+
+
+def test_transport_errors_are_fresh():
+    # Granian keeps the exceptions it raised; ours must not reference them (or their tracebacks).
+    original = OSError("gone")
+    try:
+        raise original
+    except OSError:
+        pass
+    fresh = _io._fresh(original)
+    assert isinstance(fresh, TransportError) and fresh.kind == "OSError"
+    assert fresh is not original and original.__traceback__ is None
+    assert fresh.__context__ is None and fresh.__cause__ is None
+    stop = _io._fresh(StopAsyncIteration("end"))
+    assert type(stop) is StopAsyncIteration and stop.args == ("end",)
+
+
+def test_done_callback_lets_go_of_its_source_once_settled():
+    # Granian keeps callbacks after they fire: the callback must not keep the task alive.
+    future = _FakeFuture()
+    task = DIRECT.wait(future)
+    callback = future._callbacks[0]
+    assert isinstance(callback, _Settle) and callback.source is not None
+    future._complete("x")
+    assert task.result() == "x"
+    assert callback.source is None
+    callback(future)  # a second call is a no-op
+

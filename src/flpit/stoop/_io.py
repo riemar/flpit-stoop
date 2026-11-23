@@ -27,7 +27,38 @@ from typing import Any
 
 from flpit.task import TaskCompletionSource
 
-__all__ = ["IOBridge", "DirectBridge", "LoopBridge", "FlpitLoop", "Ready"]
+__all__ = ["IOBridge", "DirectBridge", "LoopBridge", "FlpitLoop", "Ready", "TransportError"]
+
+
+class TransportError(ConnectionError):
+    """A Granian I/O operation failed (client gone, transport closed, read cancelled...).
+
+    ``kind`` is the name of Granian's original exception type.
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        self.kind = kind
+        super().__init__(f"{kind}: {message}" if message else kind)
+
+
+def _fresh(error: BaseException) -> BaseException:
+    """A new exception equivalent to one that came out of a Granian object.
+
+    Granian's Rust objects keep a reference to the exceptions they raise, and Python's garbage
+    collector cannot see that reference. If that same exception object travelled on, its
+    traceback would point at our frames, those frames at the Rust object, and the Rust object
+    back at the exception: a cycle the GC never frees, which kept every request with a failed
+    write alive (with its Granian connection and buffers). A fresh exception never links our
+    frames to an object Rust holds.
+    """
+    # The original has already picked up a traceback through our frames on its way out; Rust keeps
+    # the original, so cut its links to our frames as well.
+    error.__traceback__ = None
+    error.__context__ = None
+    error.__cause__ = None
+    if isinstance(error, StopAsyncIteration):
+        return StopAsyncIteration(*error.args)
+    return TransportError(type(error).__name__, str(error))
 
 
 class Ready:
@@ -55,14 +86,31 @@ def _drain(awaitable: Any) -> Ready:
     except StopIteration as stop:
         return Ready(stop.value)
     except BaseException as error:  # noqa: BLE001 - re-raised in the awaiting coroutine
-        return Ready(error=error)
+        return Ready(error=_fresh(error))
 
 
-def _settle(source: TaskCompletionSource[Any], future: Any) -> None:
-    try:
-        source.try_set_result(future.result())
-    except BaseException as error:  # noqa: BLE001
-        source.try_set_exception(error if isinstance(error, Exception) else RuntimeError(repr(error)))
+class _Settle:
+    """One-shot done-callback for a Granian future.
+
+    Granian keeps its callbacks after they fire, and Rust references are invisible to
+    the GC: holding the source past settling would pin source -> task -> exception ->
+    traceback -> frames -> the future itself, an uncollectable cycle. So let go first.
+    """
+
+    __slots__ = ("source",)
+
+    def __init__(self, source: TaskCompletionSource[Any]) -> None:
+        self.source: TaskCompletionSource[Any] | None = source
+
+    def __call__(self, future: Any) -> None:
+        source, self.source = self.source, None
+        if source is None:
+            return
+        try:
+            source.try_set_result(future.result())
+        except BaseException as error:  # noqa: BLE001
+            fresh = _fresh(error)
+            source.try_set_exception(fresh if isinstance(fresh, Exception) else RuntimeError(repr(fresh)))
 
 
 class IOBridge:
@@ -75,6 +123,7 @@ class IOBridge:
 
     def cancel(self, awaitable: Any) -> None:  # pragma: no cover - interface
         raise NotImplementedError
+
 
     def on_complete(self, awaitable: Any, callback: Any) -> None:  # pragma: no cover - interface
         """Call ``callback()`` when ``awaitable`` completes (any outcome)."""
@@ -96,9 +145,9 @@ class DirectBridge(IOBridge):
             try:
                 return Ready(awaitable.result())
             except BaseException as error:  # noqa: BLE001
-                return Ready(error=error)
+                return Ready(error=_fresh(error))
         source: TaskCompletionSource[Any] = TaskCompletionSource()
-        add_done_callback(lambda future: _settle(source, future))
+        add_done_callback(_Settle(source))
         return source.task
 
     def cancel(self, awaitable: Any) -> None:
@@ -136,10 +185,10 @@ class LoopBridge(IOBridge):
             try:
                 return Ready(awaitable.result())
             except BaseException as error:  # noqa: BLE001
-                return Ready(error=error)
+                return Ready(error=_fresh(error))
         source: TaskCompletionSource[Any] = TaskCompletionSource()
         # Granian's future must only be touched from its loop thread.
-        self.loop.call_soon_threadsafe(add_done_callback, lambda future: _settle(source, future))
+        self.loop.call_soon_threadsafe(add_done_callback, _Settle(source))
         return source.task
 
     def cancel(self, awaitable: Any) -> None:
@@ -192,3 +241,4 @@ class FlpitLoop:
 
     def is_closed(self) -> bool:
         return False
+

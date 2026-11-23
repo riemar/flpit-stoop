@@ -161,12 +161,14 @@ class _BodyRateWatch:
             raise RequestTimeoutError()
         self.due = due
         self.pending = awaitable
+        waiting = self.bridge.wait(awaitable)
+        del awaitable  # Granian holds a cancelled read for a while; tracebacks must not pin this frame to it
         _HEARTBEAT.add(self)
         try:
-            return await self.bridge.wait(awaitable)
-        except Exception as error:
+            return await waiting
+        except Exception:
             if self.expired:
-                raise RequestTimeoutError() from error
+                raise RequestTimeoutError() from None
             raise
         finally:
             _HEARTBEAT.discard(self)
