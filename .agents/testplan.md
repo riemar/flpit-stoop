@@ -87,7 +87,8 @@ notice"), which is reviewed, not enforced.
 - cancellation: client disconnect, route timeouts, streaming after disconnect;
 - middleware order, CORS (simple and preflight);
 - DI: lifetimes, keyed services, `list[T]`, optional services, validation, disposal, decorators, proxies;
-- OpenAPI: structure of the generated document for equivalent apps (FastAPI oracle).
+- OpenAPI: the document validates against the OpenAPI 3.1 specification, and is compared structurally with
+  ASP.NET Core's generated document (`Microsoft.AspNetCore.OpenApi`). FastAPI's document is report-only.
 
 ### 3.2 Not automatically compared
 
@@ -127,7 +128,8 @@ tests/differential/
     observe.py         # raw HTTP client (sockets): send, stream, disconnect at a time or a byte offset
     normalize.py       # status, header allowlist, canonical JSON, chunk boundaries
     compare.py         # strict comparison plus the classification lookup (§10)
-    servers.py         # start/stop: stoop direct, stoop RSGI, ASP.NET oracle, FastAPI oracle
+    rfc.py             # RFC requirements as assertions on observations (applied to stoop and the oracle)
+    servers.py         # start/stop: stoop direct, stoop RSGI, ASP.NET oracle, FastAPI (report only)
     di_runner.py       # runs DI scenarios against flpit.stoop.di
     report.py          # mismatch report: scenario ID, seed, raw and normalized observations
   scenarios/
@@ -141,7 +143,7 @@ tests/differential/
     aspnet/            # dotnet project: minimal APIs app with the same endpoints, plus a DI oracle program
       Oracle.sln  Web/Program.cs  Di/Program.cs
     fastapi/
-      app.py           # the same endpoints, FastAPI style
+      app.py           # the same endpoints, FastAPI style (report only)
 ```
 
 - **One app definition per oracle.** Every endpoint used by scenarios exists, with identical behavior intent, in
