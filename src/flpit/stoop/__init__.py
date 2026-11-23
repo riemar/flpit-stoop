@@ -4,6 +4,9 @@ A *stoop* is the falcon's high-speed dive: Granian's Rust runtime hands each
 request straight to flpit's thread pool (the Kestrel execution model), with no
 asyncio event loop in between.
 """
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _version
+
 from flpit.task import CancellationToken, OperationCanceledError, Task
 
 from .app import Stoop
@@ -37,7 +40,10 @@ from .params import Body, Cookie, FromServices, Header, Path, Query
 from .routing import Router
 from .websocket import WebSocket, WebSocketDisconnect
 
-__version__ = "0.1.0"
+try:
+    __version__ = _version("flpit-stoop")
+except PackageNotFoundError:  # running from a source tree without installation
+    __version__ = "0.0.0"
 
 __all__ = [
     "Stoop",

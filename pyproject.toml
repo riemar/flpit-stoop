@@ -1,6 +1,6 @@
 [project]
 name = "flpit-stoop"
-version = "0.1.0"
+version = "0.1.0.dev1"
 description = "FastAPI-style web framework on the flpit Task runtime, served by Granian with loop-free Kestrel-style dispatch"
 readme = "README.md"
 license = "MIT"
