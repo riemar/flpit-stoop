@@ -1,0 +1,43 @@
+# Sustained mixed load against one server (see stability/README.md). Weekly smoke, or a longer run on demand.
+name: soak
+
+on:
+  schedule:
+    - cron: "41 5 * * 3"  # Wednesdays
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: "Seconds of load"
+        default: "600"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: soak / py${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14t"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Soak
+        run: uv run python stability/soak.py --duration "${{ inputs.duration || '120' }}"
+
+      - name: Keep the samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-py${{ matrix.python-version }}
+          path: stability/results/

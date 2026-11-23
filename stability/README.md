@@ -1,0 +1,46 @@
+# Stability soak test
+
+A sustained mixed load against one stoop server process, mainly to find problems in the flpit task
+runtime and in the Granian bridge that only show over time: leaks, lost wake-ups, stuck requests.
+This is not a benchmark.
+
+```bash
+uv run python stability/soak.py --smoke                                   # 60 s check
+uv run python stability/soak.py --duration 3600 --server-cpus 0-3 --client-cpus 4-7   # 1 hour on 8 cores
+uv run python stability/soak.py --duration 60 --scenarios stream_abort    # isolate one scenario
+```
+
+It starts `stability/app.py`, runs client processes that mix these scenarios:
+
+- plain requests: json, params, async, echo, upload, invalid input, 404, 500;
+- streams: complete or aborted by the client;
+- slow handlers whose client disconnects;
+- route timeouts;
+- trickled request bodies, which the minimum body data rate must cut off;
+- WebSockets.
+
+It samples the server every few seconds. It exits with 1 if any check fails:
+
+- every response is the expected one;
+- every DI scope is disposed, every stream closed, every disconnect and timeout seen as a cancellation,
+  every WebSocket closed, and no body read is left on the heartbeat;
+- memory, threads and file descriptors plateau after warm-up;
+- the server shuts down cleanly.
+
+Memory compares the lowest sample of the second quarter with the lowest of the last quarter: the peaks
+are allocator sawtooth, the floor is what stays allocated. File descriptors are judged by trend, because
+Granian leaves a bounded handful of WebSocket sockets in CLOSE_WAIT (plain RSGI apps too).
+
+Results go to `stability/results/<timestamp>/` (`samples.csv`, `summary.json`).
+
+## What it found so far
+
+- **Aborted streams leaked about 1.4 MB each.** Granian's Rust objects keep the exceptions they raise.
+  Through the traceback, such an exception pinned our frames, which pinned the Rust object again: a
+  cycle the GC cannot see. Transport errors are now re-raised as fresh `TransportError`s.
+- **Done callbacks kept tasks alive.** Granian keeps a future's callbacks after they fire, and holds a
+  cancelled read for about 10 s. The callback now lets go of its task once it has settled.
+- **About 1 in 2,000 streamed responses never ended on free-threaded 3.14.** Granian ends a stream when
+  the transport object is freed. A free-threaded object is freed by the thread that created it, and an
+  idle flpit worker may not run for many seconds. Stream transports are now created on a small stoop
+  thread that is woken when a stream ends.
