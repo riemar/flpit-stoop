@@ -11,7 +11,7 @@ from collections.abc import Hashable
 from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["Param", "Path", "Query", "Header", "Cookie", "Body", "FromServices", "Required"]
+__all__ = ["Param", "Path", "Query", "Header", "Cookie", "Body", "Form", "File", "FromServices", "Required"]
 
 
 class _RequiredType:
@@ -54,6 +54,17 @@ def Cookie(default: Any = Required, *, alias: str | None = None, description: st
 
 def Body(default: Any = Required, *, description: str | None = None, example: Any = None) -> Any:  # noqa: N802
     return Param("body", default, None, description, example)
+
+
+def Form(default: Any = Required, *, alias: str | None = None, description: str | None = None,  # noqa: N802
+         example: Any = None) -> Any:
+    """A field of a form body (``multipart/form-data`` or ``application/x-www-form-urlencoded``)."""
+    return Param("form", default, alias, description, example)
+
+
+def File(default: Any = Required, *, alias: str | None = None, description: str | None = None) -> Any:  # noqa: N802
+    """An uploaded file; usually unnecessary, since ``UploadFile`` parameters are detected by type."""
+    return Param("file", default, alias, description)
 
 
 def FromServices() -> Any:  # noqa: N802

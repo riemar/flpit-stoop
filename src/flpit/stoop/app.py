@@ -252,13 +252,17 @@ class Stoop(Router):
 
         if plan.is_async:
             async def call_async(request: Request) -> Response:
-                if plan.needs_body:
+                if plan.needs_form:
+                    await request.form()
+                elif plan.needs_body:
                     await request.body()
                 return to_response(await endpoint(**bind(request)), route)
             return call_async
 
         async def call_sync(request: Request) -> Response:
-            if plan.needs_body:
+            if plan.needs_form:
+                await request.form()
+            elif plan.needs_body:
                 await request.body()
             # Blocking work runs right here on the pool worker (.NET model).
             return to_response(endpoint(**bind(request)), route)

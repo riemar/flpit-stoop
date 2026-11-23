@@ -197,6 +197,14 @@ class Request:
             self._body = body
         return body
 
+    async def form(self) -> Any:
+        """The parsed form (``FormData``) for urlencoded or multipart bodies; 415 otherwise."""
+        form = self.state.get("_form")
+        if form is None:
+            from .forms import parse_form
+            form = self.state["_form"] = parse_form(await self.body(), self.scope.headers.get("content-type"))
+        return form
+
     async def json(self, annotation: Any = Any) -> Any:
         return self.app.json.decode(await self.body(), annotation)
 

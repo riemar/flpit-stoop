@@ -16,14 +16,17 @@ from websockets.sync.client import connect as ws_connect
 
 from flpit.stoop import (
     CancellationToken,
+    Form,
     OperationCanceledError,
     Request,
     Stoop,
     StreamingResponse,
     Task,
+    UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
+from flpit.stoop.forms import encode_multipart
 from flpit.stoop.rsgi_host import RSGIHost
 from flpit.stoop.server import Server
 
@@ -88,6 +91,10 @@ def build_app() -> Stoop:
     @app.post("/echo-size")
     async def echo_size(request: Request) -> dict:
         return {"size": len(await request.body())}
+
+    @app.post("/files")
+    async def files(upload: UploadFile, label: str = Form()) -> dict:
+        return {"label": label, "name": upload.filename, "size": upload.size, "head": upload.data[:4].hex()}
 
     @app.post("/limited", max_body_size=1024)
     async def limited(request: Request) -> dict:
@@ -170,6 +177,17 @@ def test_body_size_limit(server, chunked):
     assert post(1024) == (200, {"size": 1024})
     status, problem = post(4096)
     assert status == 413 and problem["limit"] == 1024
+
+
+def test_multipart_upload(server):
+    content = bytes(range(256)) * 4000  # ~1 MB of binary, includes CR, LF and '-'
+    body, content_type = encode_multipart({"label": "binary"}, {"upload": ("data.bin", content)})
+    c = conn(server)
+    c.request("POST", "/files", body=body, headers={"content-type": content_type})
+    response = c.getresponse()
+    assert response.status == 200
+    assert json.loads(response.read()) == {"label": "binary", "name": "data.bin", "size": len(content),
+                                           "head": "00010203"}
 
 
 def test_handlers_run_on_flpit_workers(server):

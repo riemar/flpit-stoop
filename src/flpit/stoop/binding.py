@@ -30,6 +30,7 @@ import msgspec
 from flpit.task import CancellationToken
 
 from .di import FromKeyedServices, ServiceProvider, ServiceScope
+from .forms import UploadFile
 from .http import HTTPException, Request
 from .json import DecodeError, JsonCodec, is_scalar
 from .params import Param, Required
@@ -67,6 +68,7 @@ class EndpointPlan:
     binders: list[Binder]
     needs_body: bool
     needs_token: bool
+    needs_form: bool
     body_binder: Binder | None
     return_annotation: Any
     encode: Callable[[Any], bytes]
@@ -170,6 +172,10 @@ def compile_endpoint(
         if binder.source == "body":
             body_binders.append(binder)
 
+    needs_form = any(b.source in ("form", "file") for b in binders)
+    if needs_form and body_binders:
+        raise TypeError(f"{_type_name(endpoint)}: a JSON body parameter ({body_binders[0].name}) cannot be "
+                        "combined with form fields or files")
     if len(body_binders) > 1:
         names = ", ".join(b.name for b in body_binders)
         raise TypeError(f"{_type_name(endpoint)}: only one body parameter is supported (got {names})")
@@ -187,8 +193,9 @@ def compile_endpoint(
         endpoint=endpoint,
         is_async=is_async,
         binders=binders,
-        needs_body=body_binder is not None,
+        needs_body=body_binder is not None or needs_form,
         needs_token=any(b.source == "token" for b in binders),
+        needs_form=needs_form,
         body_binder=body_binder,
         return_annotation=return_annotation,
         encode=codec.encoder_for(None if return_annotation is inspect.Parameter.empty else return_annotation),
@@ -212,7 +219,7 @@ def _classify(
             name=name, source=source, annotation=annotation, alias=alias or name, default=default,
             description=marker.description if marker else None, example=marker.example if marker else None,
             deprecated=marker.deprecated if marker else False,
-            is_list=item is not None and source in ("query", "header"), optional=optional,
+            is_list=item is not None and source in ("query", "header", "form", "file"), optional=optional,
         )
 
     if keyed is not None:
@@ -240,6 +247,9 @@ def _classify(
         return make("websocket")
     if annotation is CancellationToken:
         return make("token")
+    file_base = _optional_inner(annotation) or annotation
+    if file_base is UploadFile or _list_item(file_base) is UploadFile:
+        return make("file")
     if annotation is ServiceScope or annotation is ServiceProvider:
         return make("scope")
     if services.is_registered(annotation):
@@ -318,6 +328,36 @@ def _make_getter(binder: Binder, codec: JsonCodec, services: ServiceProvider) ->
                 message = "Input should be a valid integer"
             errors.append({"loc": [loc_source, name], "msg": message, "type": "type_error", "input": raw})
             return None
+
+    if source == "file":
+        def get_file(request: Request, errors: list[Any]) -> Any:
+            values = request.state["_form"].getlist(name)
+            files = [v for v in values if isinstance(v, UploadFile)]
+            if len(files) != len(values):
+                errors.append({"loc": ["form", name], "msg": "Expected a file upload", "type": "type_error"})
+                return None
+            if not files:
+                if required:
+                    errors.append({"loc": ["form", name], "msg": "Field required", "type": "missing"})
+                return default
+            return files if binder.is_list else files[-1]
+        return get_file
+
+    if source == "form":
+        def get_form(request: Request, errors: list[Any]) -> Any:
+            values = request.state["_form"].getlist(name)
+            if any(isinstance(v, UploadFile) for v in values):
+                errors.append({"loc": ["form", name], "msg": "Expected a text field, got a file",
+                               "type": "type_error"})
+                return None
+            if not values:
+                if required:
+                    errors.append({"loc": ["form", name], "msg": "Field required", "type": "missing"})
+                return default
+            if binder.is_list:
+                return [convert_value(v, errors) for v in values]
+            return convert_value(values[-1], errors)
+        return get_form
 
     if source == "path":
         def get_path(request: Request, errors: list[Any]) -> Any:

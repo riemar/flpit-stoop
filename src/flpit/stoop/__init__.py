@@ -19,6 +19,7 @@ from .di import (
     ServiceProvider,
     ServiceScope,
 )
+from .forms import FormData, UploadFile
 from .hosting import BackgroundService, HealthCheckResult, HealthStatus
 from .http import (
     DEFAULT_MAX_BODY_SIZE,
@@ -39,7 +40,7 @@ from .http import (
     StreamingResponse,
 )
 from .middleware import ConcurrencyLimiter, CORSMiddleware, ServerTimingMiddleware
-from .params import Body, Cookie, FromServices, Header, Path, Query
+from .params import Body, Cookie, File, Form, FromServices, Header, Path, Query
 from .routing import Router
 from .websocket import WebSocket, WebSocketDisconnect
 
@@ -73,6 +74,10 @@ __all__ = [
     "Header",
     "Cookie",
     "Body",
+    "Form",
+    "File",
+    "UploadFile",
+    "FormData",
     "FromServices",
     "FromKeyedServices",
     "ServiceCollection",

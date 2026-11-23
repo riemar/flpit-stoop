@@ -90,6 +90,29 @@ def build_openapi(app: Stoop) -> dict[str, Any]:
                     operation["requestBody"] = body
                     schema_later(binder.annotation,
                                  lambda s, b=body: b["content"]["application/json"].__setitem__("schema", s))
+            form_binders = [b for b in plan.binders if b.source in ("form", "file")]
+            if form_binders:
+                validates = True
+                has_file = any(b.source == "file" for b in form_binders)
+                form_schema: dict[str, Any] = {"type": "object", "properties": {}}
+                required = [b.alias for b in form_binders if b.default is _required() and not b.optional]
+                if required:
+                    form_schema["required"] = required
+                for binder in form_binders:
+                    if binder.source == "file":
+                        one = {"type": "string", "format": "binary"}
+                        prop = {"type": "array", "items": one} if binder.is_list else one
+                        if binder.description:
+                            prop = {**prop, "description": binder.description}
+                        form_schema["properties"][binder.alias] = prop
+                    else:
+                        holder: dict[str, Any] = {}
+                        form_schema["properties"][binder.alias] = holder
+                        schema_later(binder.annotation, lambda s, h=holder, b=binder: h.update(
+                            _with_default({**s, **({"description": b.description} if b.description else {})},
+                                          b.default)))
+                media = "multipart/form-data" if has_file else "application/x-www-form-urlencoded"
+                operation["requestBody"] = {"required": bool(required), "content": {media: {"schema": form_schema}}}
             if parameters:
                 operation["parameters"] = parameters
             status = str(route.status_code or 200)

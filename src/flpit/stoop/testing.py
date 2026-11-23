@@ -23,6 +23,7 @@ from flpit.task import Task
 
 from ._io import DIRECT
 from .app import Stoop
+from .forms import encode_multipart
 
 __all__ = ["TestClient", "TestResponse", "PendingCall"]
 
@@ -276,9 +277,14 @@ class TestClient:
     def start(
             self, method: str, url: str, *, json: Any = None, content: bytes | str | None = None,
             headers: Mapping[str, str] | None = None, params: Mapping[str, Any] | None = None,
-            chunked: bool = False,
+            chunked: bool = False, data: Mapping[str, Any] | None = None, files: Mapping[str, Any] | None = None,
     ) -> PendingCall:
-        """Start a request. ``chunked=True`` sends the body without a Content-Length header."""
+        """Start a request.
+
+        ``data`` sends form fields (urlencoded, or multipart when ``files`` is given);
+        ``files`` maps names to ``(filename, content[, content_type])`` or a list of those.
+        ``chunked=True`` sends the body without a Content-Length header.
+        """
         if not self.app.started:
             self.app.startup()
         parts = urlsplit(url)
@@ -291,6 +297,12 @@ class TestClient:
         if json is not None:
             body = self.app.json.encode(json)
             header_items.append(("content-type", "application/json"))
+        elif files is not None:
+            body, content_type = encode_multipart(dict(data or {}), dict(files))
+            header_items.append(("content-type", content_type))
+        elif data is not None:
+            body = urlencode(data, doseq=True).encode()
+            header_items.append(("content-type", "application/x-www-form-urlencoded"))
         elif content is not None:
             body = content.encode() if isinstance(content, str) else content
         if chunked:
