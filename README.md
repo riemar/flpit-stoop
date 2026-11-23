@@ -1,0 +1,188 @@
+# flpit-stoop
+
+A FastAPI-style web framework that runs on the [flpit](https://pypi.org/project/flpit/) Task runtime and is served by [Granian](https://github.com/emmett-framework/granian), using Kestrel's execution model: **one process, no asyncio event loop in the request path**.
+
+*A stoop is the falcon's high-speed dive. The name comes from the kestrel, a falcon, which is also where ASP.NET's Kestrel server got its name.*
+
+```bash
+pip install flpit-stoop          # or: uv add flpit-stoop
+```
+
+The distribution is `flpit-stoop`; the code lives in the `flpit.stoop` package next to flpit itself (`from flpit.stoop import Stoop`). It installs a `stoop` command (also available as `flpit-stoop`). Requires flpit ≥ 0.4.2, whose package is extensible (`pkgutil.extend_path`) so `flpit.stoop` also imports from editable/dev installs.
+
+```python
+from dataclasses import dataclass
+from flpit.stoop import Stoop, CancellationToken, Task
+
+app = Stoop(title="Shop")
+
+@dataclass
+class Item:
+    item_id: int
+    name: str
+
+@app.get("/items/{item_id:int}")
+def get_item(item_id: int, verbose: bool = False) -> Item:       # sync: runs on a pool worker
+    return Item(item_id, "widget")
+
+@app.post("/items", status_code=201)
+async def create(item: Item, token: CancellationToken) -> Item:  # cancelled if the client leaves
+    await Task.delay(0.1, token=token)
+    return item
+
+if __name__ == "__main__":
+    app.run(port=8000)          # Swagger UI at /docs
+```
+
+```bash
+uv run stoop run myapp:app --port 8000                 # loop-free direct host (default)
+uv run stoop run myapp:app --host-mode rsgi            # Granian's standard embedded RSGI server
+uv run granian --interface rsgi myapp:app              # stock Granian CLI works too
+```
+
+## How it runs
+
+```
+ Granian (Rust / tokio)                         flpit Task runtime (Python thread pool)
+ ──────────────────────────────────            ─────────────────────────────────────────
+ accept · TLS · HTTP/1 + HTTP/2 · WS    ──►     schedule(watcher): match route
+                                                 ├─ sync route  → plain pool work item
+                                                 └─ async route → Task.run (one hop)
+ body bytes · disconnect · ws frames    ──►     FlpitLoop.call_soon* → TaskCompletionSource
+ response channel                       ◄──     proto.response_*() straight from the worker
+```
+
+* **Single process, threads only.** Granian's `RSGIWorker` runs in multi-threaded runtime mode inside the current process (`flpit.stoop.server.Server`). Granian's processes, workers and asyncio loops are not used.
+* **No event loop in between.** Granian normally sends each request to an asyncio loop. stoop installs its own `CallbackScheduler`, which posts the request straight onto the flpit pool. Granian's future-like objects (request body, `client_disconnect()`, WebSocket `accept`/`receive`) complete through `FlpitLoop`, a loop shim that completes flpit `TaskCompletionSource`s. The awaiting coroutine then resumes on the pool.
+* **Kestrel model.** Granian's Rust threads do the I/O. Application code runs on a thread pool modelled on .NET's: coroutines resume on any worker, and blocking code may run on a worker (the pool injects more threads if workers block). On free-threaded Python (3.14t) the workers run in parallel.
+* **Synchronous fast path.** A sync endpoint with no request body and no middleware is matched, bound, executed, serialised and written in one pool work item. No coroutine and no Task object is created for it.
+* **Responses are written from the worker.** Granian's `response_*` calls are thread-safe Rust calls, so sending a response needs no thread hop.
+* **Everything per request is lazy.** Query parsing, the body, the DI scope and the disconnect watch are only set up when something uses them.
+
+The standard `app.__rsgi__` interface is still available for portability. In that mode, request I/O is bridged to the asyncio loop thread and costs one loop→pool hop per request.
+
+## Features
+
+| | |
+|---|---|
+| Routing | decorators per method, route groups (`Router(prefix, tags, middleware, timeout)`), ASP.NET-style constraints `{id:int}`, `{id:uuid}`, `{path:path}`. Static routes are matched with an O(1) dict lookup, dynamic ones with a segment trie |
+| Parameters | inferred like FastAPI (path → query → body), or explicit with `Path/Query/Header/Cookie/Body/FromServices` (as defaults or in `Annotated`). Conversion uses msgspec. All errors are collected into one 422 response |
+| JSON | **flpit.json** (`JsonConvert`) for dataclasses and `list[dataclass]`, using the app's `JsonSerializerOptions` (camelCase by default). msgspec for everything else, including msgspec `Struct`s. Encoders and decoders are compiled per route from the annotations |
+| DI | `ServiceCollection` / `ServiceProvider` with singleton, scoped (per request) and transient lifetimes; keyed services; `list[T]`; optional services; validation at build time (missing services, cycles, captive dependencies); disposal in reverse order (sync and async); `create_instance` (ActivatorUtilities) |
+| Proxying | `decorate(IService, Wrapper)`: Scrutor-style decorators that implement the same interface and receive the previous implementation (they stack). `intercept(IService, *interceptors)`: generated dispatch proxies (`isinstance(proxy, IService)` is true) for sync and async methods |
+| Cancellation | `token: CancellationToken` parameter (or `request.cancellation_token`). The token is cancelled when the client disconnects (`HttpContext.RequestAborted`) or when the route timeout elapses. A timeout produces 504, a disconnect produces 499 |
+| Middleware | `async def mw(request, call_next)`. App middleware wraps routing, so it also sees 404/405 and CORS preflight requests. Group and route middleware wrap a single endpoint. Middleware classes get constructor injection. Built in: `CORSMiddleware`, `ConcurrencyLimiter` (flpit `SemaphoreSlim`, FIFO queue, 503), `ServerTimingMiddleware` |
+| Results | return values, `Response`, `JSONResponse`, `PlainTextResponse`, `HTMLResponse`, `RedirectResponse`, `FileResponse` (served by Granian from disk), `StreamingResponse` (sync and async iterables, `AsyncFlpIt` queries), `EventStreamResponse` (server-sent events), `Results.*` helpers |
+| Errors | RFC 9457 problem details. `HTTPException(status, detail, headers, **extensions)`. Exception handlers (sync or async) are looked up along the exception's MRO. `debug=True` adds tracebacks |
+| WebSockets | `@app.websocket("/ws/{room}")` with the same parameter binding; `accept`, `receive*`, `send_text/bytes/json`, `close`, `async for` |
+| Hosting | `on_startup` / `on_shutdown`; hosted services (`BackgroundService.execute(stopping_token)`); health checks (`/healthz`, run concurrently with `Task.when_all`-style tasks); graceful drain on stop |
+| OpenAPI | `/openapi.json` (OpenAPI 3.1, with schemas generated from flpit's wire types so names follow the naming policy) and Swagger UI at `/docs` |
+| Testing | `flpit.stoop.testing.TestClient` drives the real dispatch code with no sockets. `client.start(...)` plus `.disconnect()` tests cancellation |
+
+### Dependency injection with decorators and proxies
+
+```python
+services = ServiceCollection()
+services.add_singleton(AuditLog)
+services.add_singleton(TodoRepository, InMemoryTodoRepository)
+services.decorate(TodoRepository, AuditingTodoRepository)   # __init__(self, inner: TodoRepository, audit: AuditLog)
+services.intercept(TodoRepository, TimingInterceptor)       # interceptor types are built through DI too
+services.add_scoped(UnitOfWork)                             # one per request, disposed after the response
+
+app = Stoop(services=services)
+
+@app.get("/todos")
+def todos(repo: TodoRepository) -> list[Todo]:              # registered types are injected automatically
+    return repo.all()
+```
+
+An interceptor is a callable `(invocation) -> result`, or an object with `intercept(invocation)`. Call `invocation.proceed()` to continue the chain. For async methods, `proceed()` returns an awaitable and the interceptor can be `async def`.
+
+### Cooperative cancellation
+
+```python
+@app.get("/report", timeout=5.0)                 # 504 after 5 s
+async def report(token: CancellationToken):
+    async for row in rows():                     # stops as soon as the client goes away
+        token.throw_if_cancellation_requested()
+        await Task.delay(0.01, token=token)
+
+@app.get("/crunch")
+def crunch(token: CancellationToken):            # blocking code polls the token
+    while not token.is_cancellation_requested:
+        step()
+```
+
+The disconnect watch is only started when a handler asks for the token, so endpoints that never use it pay nothing.
+
+See [`examples/todo_app.py`](examples/todo_app.py) for an app that uses all of the above.
+
+## Server options
+
+```python
+from flpit.stoop.server import Server
+
+with Server(app, host="0.0.0.0", port=8000,
+            runtime_threads=2,          # tokio I/O threads
+            min_workers=16, max_workers=256,   # flpit pool (Task.configure)
+            http="auto", websockets=True,
+            ssl_cert="cert.pem", ssl_key="key.pem") as server:
+    ...
+```
+
+`Server.start()` returns once the server is listening. `port=0` picks a free port. `stop()` stops accepting connections, drains requests that are in flight, then runs app shutdown.
+
+`STOOP_DISPATCH=task` forces dispatch through the public `Task.run` only (see "Internals used" below).
+
+## Benchmarks
+
+### stoop vs. standard FastAPI
+
+`uv run --group bench python bench/compare_fastapi.py` compares stoop with the stack most FastAPI apps run on: `fastapi[standard]` served by uvicorn with uvloop and httptools, which is what `fastapi run` uses. All versions are the latest releases: FastAPI 0.165.0, uvicorn 0.54.0, uvloop 0.23.0, pydantic 2.14.4, starlette 1.10.0.
+
+Both apps implement the same endpoints the idiomatic way for each framework (dataclasses for stoop, pydantic models for FastAPI; `def` endpoints for sync, `async def` for async). Access logs are off on both. Each cell is the median of 3 runs of 4 s with 32 keep-alive connections.
+
+| req/s · **Python 3.13** | plaintext | json | async | params |
+|---|---:|---:|---:|---:|
+| stoop (direct host) | 34,100 | 35,497 | 20,097 | 33,852 |
+| FastAPI + uvicorn | 5,154 | 3,346 | 10,185 | 2,951 |
+| FastAPI + uvicorn, 2 workers | 11,164 | 3,478 | 16,161 | 7,438 |
+| **stoop ÷ FastAPI (1 worker)** | **6.6×** | **10.6×** | **2.0×** | **11.5×** |
+
+| req/s · **Python 3.14t** (free-threaded) | plaintext | json | async | params |
+|---|---:|---:|---:|---:|
+| stoop (direct host) | 33,434 | 30,658 | 19,882 | 28,987 |
+| FastAPI + uvicorn | 6,968 | 4,564 | 9,643 | 3,963 |
+| FastAPI + uvicorn, 2 workers | 8,779 | 4,600 | 15,704 | 4,874 |
+| **stoop ÷ FastAPI (1 worker)** | **4.8×** | **6.7×** | **2.1×** | **7.3×** |
+
+The endpoints are: `plaintext` returns a fixed string, `json` returns one object, `async` is an `async def` that returns one object, and `params` is `GET /items/{id}?q=&limit=`, which binds a path parameter and query parameters into an object.
+
+* The biggest gaps are on sync `def` endpoints. FastAPI sends each one through anyio's thread pool and back to the event loop. stoop runs them in a single pool work item with no coroutine.
+* On `async def` endpoints FastAPI is at its best, because the request stays on the event loop, and stoop is still about 2× faster.
+
+**Caveats.** These numbers come from a **2-vCPU sandbox**. The Python load generator runs on the same CPUs and tops out at about 35k req/s, so it caps stoop's numbers. Without a network, an in-process microbenchmark of stoop's dispatcher alone reaches about 90–120k req/s. Treat the table as a relative comparison, and rerun it on your own hardware with a native load tool such as `wrk` or `oha` for absolute numbers.
+
+### Host modes
+
+`uv run --group bench python bench/run.py` compares stoop's two hosts with FastAPI running on Granian. stoop's RSGI fallback mode sends each request through an asyncio loop first, so it reaches only about 10–11k req/s in this setup, compared with about 30–36k for the direct host.
+
+## Internals used, and known limitations
+
+* **Granian internals.** The direct host uses `CallbackScheduler._schedule_fn`, `RSGIWorker(...)`/`serve_mtr`, `WorkerSignal` and the duck-typed loop Granian calls `call_soon*` on. For that reason the Granian dependency is pinned to `>=2.8.9,<2.9`. `app.__rsgi__` uses only public RSGI.
+* **flpit internals.** Synchronous requests are queued with `flpit.task._get_runtime()._pool.queue`, the same thing `Task.run` does minus the Task object. flpit is pinned to `0.4.1`. If those internals are not available, stoop falls back to `Task.run`.
+* **flpit.json** handles dataclasses only, and by default leaves out fields that equal their default value (`JsonDefaultHandling.exclude`). Set `json_options=JsonSerializerOptions(default_handling=JsonDefaultHandling.include)` to include them.
+* **Granian's embedded RSGI server** (`--host-mode rsgi`) sends the server's WebSocket close frame late. A plain Granian RSGI app shows the same delay, and the direct host does not have it.
+* Endpoints whose annotations refer to classes defined *inside a function*, combined with `from __future__ import annotations`, cannot be resolved. This is the same limitation FastAPI has.
+* Sync endpoints run on pool workers. Long blocking calls make the pool inject threads, as in .NET. For heavy blocking work, prefer `async def` with awaitable I/O.
+
+## Development
+
+```bash
+uv sync
+uv run pytest                                                    # free-threaded 3.14t (project default)
+UV_PROJECT_ENVIRONMENT=.venv-3.13 uv run --python 3.13 pytest    # GIL build
+uvx ruff check src tests bench
+```
+
+The 118 tests cover the DI container, routing, binding, the app pipeline, OpenAPI, the I/O bridges, the dispatcher, the CLI and the example app. They also include end-to-end socket tests that run against **both** hosts: keep-alive, large bodies, concurrency, streaming, disconnect-driven cancellation, WebSockets, and graceful drain.

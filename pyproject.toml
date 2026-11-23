@@ -1,0 +1,62 @@
+[project]
+name = "flpit-stoop"
+version = "0.1.0"
+description = "FastAPI-style web framework on the flpit Task runtime, served by Granian with loop-free Kestrel-style dispatch"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["web", "framework", "api", "fastapi", "granian", "flpit", "rsgi", "dependency-injection", "free-threading"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Free Threading :: 2 - Beta",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Typing :: Typed",
+]
+requires-python = ">=3.13"
+dependencies = [
+    "flpit>=0.4.2,<0.5",
+    "granian>=2.8.9,<2.9",
+]
+
+[tool.uv.build-backend]
+module-name = "flpit.stoop"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[project.urls]
+Homepage = "https://github.com/riemar/flpit-stoop"
+Repository = "https://github.com/riemar/flpit-stoop"
+Issues = "https://github.com/riemar/flpit-stoop/issues"
+
+[dependency-groups]
+bench = [
+    "fastapi[standard]>=0.165.0",
+]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-timeout>=2.4.0",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+flpit-stoop = "flpit.stoop.cli:main"
+stoop = "flpit.stoop.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 60
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I"]
+ignore = ["E501", "UP007"]
