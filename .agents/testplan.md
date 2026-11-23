@@ -2,21 +2,28 @@
 
 ## 1. Mission
 
-Build a **private differential-testing system** that checks whether flpit-stoop behaves like the frameworks it
-claims to resemble, on the same scenarios, as observed by a client.
+Build a **private differential-testing system** that checks flpit-stoop's observable behavior against
+trusted references, on the same scenarios, as a client sees it.
 
-flpit-stoop promises two things, and each has a natural oracle:
+Unlike flpit, where .NET LINQ *is* the specification, stoop has no single framework to copy. It borrows the
+Kestrel execution model and .NET's pipeline and DI conventions, and offers a FastAPI-like way of writing
+endpoints. References therefore have a fixed order of authority:
 
-| Area | Oracle | Why |
+| Rank | Reference | Role |
 |---|---|---|
-| HTTP pipeline: routing outcomes, limits, cancellation, timeouts, problem details, CORS, forms, server-sent events | **ASP.NET Core minimal APIs on Kestrel** (current .NET LTS) | stoop follows Kestrel's execution model and .NET's pipeline conventions |
-| Dependency injection | **Microsoft.Extensions.DependencyInjection** (current .NET LTS), plus **Scrutor** for `decorate` | the container copies its semantics |
-| Parameter binding, validation, OpenAPI | **FastAPI** (latest release) | stoop copies FastAPI's programming model |
+| 1 | **RFCs**: 9110 (HTTP semantics), 9112 (HTTP/1.1), 9457 (problem details), 7578 (multipart/form-data), 6266 (Content-Disposition) | **Decide.** Where an RFC specifies behavior, it wins over every framework. |
+| 2 | **stoop's documented decisions** (§10) | **Decide** where the RFCs leave room and stoop has made an explicit choice. |
+| 3 | **ASP.NET Core** on Kestrel (current .NET LTS), **Microsoft.Extensions.DependencyInjection**, **Scrutor** for `decorate` | **Behavioral gold standard: a firm guideline, not a law.** The default answer for everything not decided above. Deviating needs a reason, recorded in §10. |
+| 4 | **FastAPI** (latest release) | **Informational only.** Shows where FastAPI users will notice a difference. Never a reason to change behavior on its own. |
 
-The goal is not "stoop returns plausible responses". It is:
+Historical or compatibility quirks of a reference (for example Kestrel's 30,000,000-byte body limit, which comes
+from IIS compatibility) carry no weight. stoop follows a reference because its behavior is sound, not because the
+reference does it.
 
-> For every behavior stoop claims to support, does it behave observably like its oracle on the same scenario,
-> and is every difference deliberate and recorded?
+The question the suite answers:
+
+> For every behavior stoop claims, does it match the RFCs, then the .NET gold standard? Is every deviation
+> deliberate and recorded? And where do FastAPI users see a difference?
 
 The suite is private at first. It is not shipped in the package and not part of the default CI run, because it
 needs `dotnet` and extra Python dependencies.
@@ -25,19 +32,23 @@ needs `dotnet` and extra Python dependencies.
 
 ## 2. Core philosophy
 
-### 2.1 Oracle principle
-
-The oracle defines correct behavior for its area. Do not make stoop the source of truth.
+### 2.1 Reference principle
 
 ```text
 Scenario (data)
     |
-    +----> stoop, direct host        --+
-    +----> stoop, RSGI host          --+--> normalized observation --> strict comparison
-    +----> oracle (ASP.NET / FastAPI) -+
+    +----> stoop, direct host   --+
+    +----> stoop, RSGI host     --+--> normalized observation --> compare
+    +----> ASP.NET Core oracle  --+         (rank 3, gold standard)
+    +----> FastAPI app          --+         (rank 4, report only)
 ```
 
-When they disagree: reproduce, classify, decide whether stoop is wrong, and add a permanent regression scenario.
+The RFCs are not executable. Encode their requirements as **assertions on the observation**, for example
+"405 carries `Allow`" or "a problem response is `application/problem+json`". These assertions run against stoop and
+the oracle alike: if ASP.NET Core violates an RFC assertion, the oracle is wrong for that scenario, not stoop.
+
+When stoop and the gold standard disagree: reproduce, check the RFC assertions, then either fix stoop or record
+the deviation in §10 with a reason. Add a permanent regression scenario either way.
 
 ### 2.2 Observable behavior over implementation
 
@@ -54,11 +65,13 @@ stoop does not copy ASP.NET or FastAPI internals. Compare what a client or a cal
 The direct host and the RSGI host must produce **identical** observations for every scenario. A difference
 between them is always a stoop bug (or a Granian issue to document), never an "intentional difference".
 
-### 2.4 Never weaken the oracle to make tests pass
+### 2.4 Never weaken a reference to make tests pass
 
-Do not normalize away a difference because it is inconvenient. If stoop differs on purpose, the difference goes
-into the decision list (§10) with a reason. The comparator then expects that specific difference, and nothing
-broader.
+Do not normalize away a difference because it is inconvenient. A deviation from the gold standard goes into §10
+with a reason. The comparator then expects exactly that deviation, and nothing broader.
+
+FastAPI differences are never failures. They go into a separate report section ("what FastAPI users will
+notice"), which is reviewed, not enforced.
 
 ---
 
@@ -154,7 +167,7 @@ request:
 client:
   read_response: true
 observe: [status, header:content-type, header:connection, json:status]
-oracles: [aspnet]
+references: [rfc, aspnet]        # fastapi is added automatically as report-only
 ```
 
 Client actions include `disconnect_after_ms`, `disconnect_after_bytes_sent` and `read_chunks`. The endpoint
@@ -176,7 +189,7 @@ exceptions (classified kind only) and disposal events. `di_runner.py` executes t
 Use Hypothesis on top of the deterministic corpus:
 
 - **binding:** generate values for each declared parameter type, valid and invalid. Compare *accepted versus
-  rejected* and the converted value with FastAPI, and the rejection location (`loc`).
+  rejected* and the converted value with ASP.NET Core minimal APIs; report FastAPI differences separately.
 - **bodies:** generate sizes around the limit, chunk splits, multipart bodies with random binary content and
   boundary-like byte sequences.
 - **DI:** generate small registration graphs (at most 6 services, all lifetimes, optional decorators) and random
@@ -224,25 +237,28 @@ Each mismatch gets exactly one class:
 
 - `BUG`: stoop is wrong. Fix it and add a regression scenario.
 - `HOST_MISMATCH`: stoop's direct and RSGI hosts differ. Always a bug or a documented Granian issue.
-- `INTENTIONAL`: listed below, with a reason.
-- `PLATFORM`: a Python and .NET or Python-typing difference that cannot be expressed the same way.
-- `INCOMPARABLE`: no meaningful equivalent in the oracle.
+- `RFC_ORACLE`: the gold standard violates an RFC assertion and stoop does not. stoop is right; record it.
+- `DEVIATION`: stoop differs from the gold standard on purpose; listed below with a reason.
+- `PLATFORM`: a Python and .NET difference that cannot be expressed the same way.
+- `INCOMPARABLE`: no meaningful equivalent in the gold standard.
 - `HARNESS`: the harness or an oracle app is wrong.
+- `FASTAPI_INFO`: differs from FastAPI only. Report it, never fail on it.
 
-**Intentional differences (decided):**
+**Deliberate deviations from the gold standard:**
 
-| Topic | stoop | Oracle | Reason |
+| Topic | stoop | ASP.NET Core | Reason |
 |---|---|---|---|
-| Validation error body | RFC 9457 problem details with `errors[]` | FastAPI: `{"detail": [...]}` | the .NET convention for all errors. Compare accept/reject and `loc`, not the envelope |
-| Client disconnect status | 499 (internal, never received) | ASP.NET: none / logged | not observable by the client |
-| Default JSON naming | camelCase (flpit.json) | FastAPI: field names as declared | follows System.Text.Json web defaults |
-| Default-valued fields | omitted (flpit.json default handling) | both include them | flpit.json default. Configurable |
-| Default body limit | 30 MiB (31,457,280 bytes) | Kestrel: 30,000,000 bytes | Kestrel's number comes from IIS compatibility; no technical reason to copy it. Both use `None`/`null` for unlimited |
+| Default body limit | 30 MiB (31,457,280 bytes) | 30,000,000 bytes | Kestrel's number comes from IIS compatibility; there is no technical reason to copy it. Both use `None`/`null` for unlimited |
+| Client disconnect status | 499 (internal, never received) | none / logged | not observable by the client |
+| Uploads | held in memory, bounded by the body limit | large forms buffered to disk | observable only through memory use (`PLATFORM` until streaming uploads exist) |
+| Default-valued JSON fields | omitted (flpit.json default handling) | included | flpit.json default; configurable |
 
-**Open decisions:**
+**Open decisions (gold standard and stoop differ today, not yet decided):**
 
-- Uploads: stoop keeps uploaded files in memory (bounded by the limit). ASP.NET buffers large forms to disk.
-  Observable only through memory use, so classify as `PLATFORM` unless streaming uploads are added.
+- **Validation failures.** stoop answers 422 with `errors` as a list of `{loc, msg, type}`. ASP.NET Core answers
+  400 with `errors` as an object mapping each field to a list of messages, titled "One or more validation errors
+  occurred." stoop's current shape came from FastAPI, which carries no weight. Either align with the gold
+  standard or record a reasoned deviation.
 
 ---
 
@@ -252,7 +268,7 @@ Do not claim "stoop is compatible with ASP.NET Core / FastAPI".
 
 Claim instead:
 
-> "flpit-stoop has been differentially tested against ASP.NET Core on .NET LTS, Microsoft.Extensions.DependencyInjection and FastAPI across the documented scenario corpus, on both of its hosts and on Python 3.13 and 3.14t. Remaining differences are classified."
+> "flpit-stoop has been checked against the relevant RFC requirements and differentially tested against ASP.NET Core on .NET LTS and Microsoft.Extensions.DependencyInjection across the documented scenario corpus, on both of its hosts and on Python 3.13 and 3.14t. Deviations are documented with reasons; differences from FastAPI are reported."
 
 "Verified" means:
 
@@ -260,7 +276,7 @@ Claim instead:
 - no `HOST_MISMATCH`;
 - the probes in §8 pass;
 - generated failures are reproducible from their seed;
-- every `INTENTIONAL`, `PLATFORM` and `INCOMPARABLE` case is listed.
+- every `DEVIATION`, `RFC_ORACLE`, `PLATFORM` and `INCOMPARABLE` case is listed.
 
 ---
 
@@ -304,12 +320,12 @@ one execution probe: the endpoint is not invoked for the Content-Length case
 one regression scenario
 ```
 
-Then add the DI oracle with one lifetime scenario, then FastAPI with one binding scenario. Only after all three
-oracles run end to end should the corpus grow.
+Then add the RFC assertions for that slice, then the DI oracle with one lifetime scenario. The FastAPI report
+comes last. Only after the gold-standard path runs end to end should the corpus grow.
 
 ---
 
 ## 14. Guiding principle
 
-> For every behavior stoop claims, does a client observe the same thing it would observe from the oracle, on
-> both hosts, every time? Build the harness around that question.
+> RFCs decide. .NET is the gold standard: followed by default, left only with a recorded reason. FastAPI is
+> what users compare against, never what decides. Build the harness around that order.
