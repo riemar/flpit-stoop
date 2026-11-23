@@ -38,9 +38,13 @@ Results go to `stability/results/<timestamp>/` (`samples.csv`, `summary.json`).
 - **Aborted streams leaked about 1.4 MB each.** Granian's Rust objects keep the exceptions they raise.
   Through the traceback, such an exception pinned our frames, which pinned the Rust object again: a
   cycle the GC cannot see. Transport errors are now re-raised as fresh `TransportError`s.
-- **Done callbacks kept tasks alive.** Granian keeps a future's callbacks after they fire, and holds a
-  cancelled read for about 10 s. The callback now lets go of its task once it has settled.
+- **Done callbacks kept tasks alive.** Granian keeps a future's callbacks after they fire. The callback now
+  lets go of its task once it has settled.
+- **Cancelled body reads waited for the cyclic GC.** The body-rate wait kept the failed task in a local, and
+  the task's exception held that frame through its traceback. The frame now drops the task before the
+  exception leaves it, and the read is freed at once.
 - **About 1 in 2,000 streamed responses never ended on free-threaded 3.14.** Granian ends a stream when
   the transport object is freed. A free-threaded object is freed by the thread that created it, and an
-  idle flpit worker may not run for many seconds. Stream transports are now created on a small stoop
-  thread that is woken when a stream ends.
+  idle flpit worker may not run for many seconds (flpit 0.4.2.dev3 bounds that to 0.5 s, which still
+  delays about 1 stream in 1,400). Stream transports are now created on a small stoop thread that is
+  woken when a stream ends.
