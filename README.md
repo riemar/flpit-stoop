@@ -8,7 +8,7 @@ A FastAPI-style web framework that runs on the [flpit](https://pypi.org/project/
 pip install flpit-stoop          # or: uv add flpit-stoop
 ```
 
-The distribution is `flpit-stoop`; the code lives in the `flpit.stoop` package next to flpit itself (`from flpit.stoop import Stoop`). It installs a `stoop` command (also available as `flpit-stoop`). Requires flpit ≥ 0.4.2, whose package is extensible (`pkgutil.extend_path`) so `flpit.stoop` also imports from editable/dev installs.
+The distribution is `flpit-stoop`; the code lives in the `flpit.stoop` package next to flpit itself (`from flpit.stoop import Stoop`). It installs a `stoop` command (also available as `flpit-stoop`). Requires flpit ≥ 0.4.2.dev1, whose package is extensible (`pkgutil.extend_path`) so `flpit.stoop` also imports from editable/dev installs.
 
 ```python
 from dataclasses import dataclass

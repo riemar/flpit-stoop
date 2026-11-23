@@ -20,7 +20,7 @@ classifiers = [
 ]
 requires-python = ">=3.13"
 dependencies = [
-    "flpit>=0.4.2,<0.5",
+    "flpit>=0.4.2.dev1,<0.5",
     "granian>=2.8.9,<2.9",
 ]
 
