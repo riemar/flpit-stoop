@@ -237,12 +237,10 @@ Each mismatch gets exactly one class:
 | Client disconnect status | 499 (internal, never received) | ASP.NET: none / logged | not observable by the client |
 | Default JSON naming | camelCase (flpit.json) | FastAPI: field names as declared | follows System.Text.Json web defaults |
 | Default-valued fields | omitted (flpit.json default handling) | both include them | flpit.json default. Configurable |
+| Default body limit | 30 MiB (31,457,280 bytes) | Kestrel: 30,000,000 bytes | Kestrel's number comes from IIS compatibility; no technical reason to copy it. Both use `None`/`null` for unlimited |
 
 **Open decisions:**
 
-- Default body limit: stoop uses 30 MiB (31,457,280 bytes). Kestrel's `MaxRequestBodySize` default is
-  30,000,000 bytes (about 28.6 MB), so either align with it or record the difference as intentional. Both use
-  `null`/`None` for "unlimited".
 - Uploads: stoop keeps uploaded files in memory (bounded by the limit). ASP.NET buffers large forms to disk.
   Observable only through memory use, so classify as `PLATFORM` unless streaming uploads are added.
 
