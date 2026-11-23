@@ -415,7 +415,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "flpit", specifier = ">=0.4.2.dev1,<0.5" },
+    { name = "flpit", specifier = ">=0.4.2.dev2,<0.5" },
     { name = "granian", specifier = ">=2.8.9,<2.9" },
 ]
 

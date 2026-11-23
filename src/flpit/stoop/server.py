@@ -24,11 +24,10 @@ import os
 import signal
 import socket
 import threading
-from contextvars import Context
-from functools import partial
 from typing import Any
 
 from flpit.task import RuntimeShutdownError, Task
+from flpit.threading import ThreadPool
 from granian._granian import CallbackScheduler, ListenerSpec, RSGIWorker, WorkerSignal
 from granian.http import HTTP1Settings, HTTP2Settings
 
@@ -55,8 +54,8 @@ def make_dispatcher(app: Stoop) -> Any:
     decides how the request enters the flpit pool:
 
     * requests that complete synchronously (fast-path routes, 404/405) are
-      queued as a plain pool work item - what ``Task.run`` does internally,
-      minus the Task object, roughly doubling throughput for such routes;
+      queued with ``ThreadPool.queue``, a plain pool work item without a Task,
+      roughly doubling throughput for such routes;
     * everything else goes through ``Task.run``, whose task drives the
       request's coroutine on the worker without a further hop.
 
@@ -64,8 +63,7 @@ def make_dispatcher(app: Stoop) -> Any:
     one, plain items get an empty one), so context variables and flpit
     ``AsyncLocal`` values never leak between requests.
 
-    Falls back to ``Task.run`` for everything if flpit's internals are not as
-    expected, or when ``STOOP_DISPATCH=task`` is set.
+    ``STOOP_DISPATCH=task`` uses ``Task.run`` for everything.
     """
     run = Task.run
     direct = app._direct
@@ -79,16 +77,10 @@ def make_dispatcher(app: Stoop) -> Any:
 
     if os.environ.get("STOOP_DISPATCH", "").lower() == "task":
         return via_task
-    try:
-        from flpit.task import _get_runtime
-        runtime = _get_runtime()
-        runtime._pool.queue  # noqa: B018 - feature check
-    except Exception:  # pragma: no cover - flpit internals changed
-        return via_task
+    queue = ThreadPool.queue
 
-    state = [runtime, runtime._pool.queue]
-
-    def item(watcher: Any, matched: Any) -> None:
+    def item(state: tuple[Any, Any]) -> None:
+        watcher, matched = state
         try:
             pending = direct(watcher, matched)
             if pending is not None:  # e.g. a streaming response
@@ -110,12 +102,10 @@ def make_dispatcher(app: Stoop) -> Any:
         if not synchronous:
             via_task(watcher, (table, params))
             return
-        current = state[0]
-        if current.closed:  # flpit runtime was shut down and lazily recreated
-            current = _get_runtime()
-            state[0], state[1] = current, current._pool.queue
-        if not state[1](partial(Context().run, item, watcher, (table, params))):
-            watcher.done()
+        try:
+            queue(item, (watcher, (table, params)))
+        except RuntimeShutdownError:
+            watcher.done()  # 500: the runtime is stopping
 
     return schedule
 

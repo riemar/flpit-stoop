@@ -34,8 +34,8 @@ and .NET-style infrastructure (DI, cancellation tokens, problem details, hosted 
 
 ## Internals Boundary
 
-- Private Granian APIs (`CallbackScheduler._schedule_fn`, `RSGIWorker`, `serve_mtr`, the duck-typed loop) and
-  private flpit APIs (`_get_runtime()._pool.queue`) are allowed **only** in `server.py` and `_io.py`.
+- Private Granian APIs (`CallbackScheduler._schedule_fn`, `RSGIWorker`, `serve_mtr`, the duck-typed loop) are
+  allowed **only** in `server.py` and `_io.py`. stoop uses no private flpit API; ask for a public one instead.
 - Every use of a private API MUST have a public-API fallback or a pinned dependency range, and MUST be covered by
   the end-to-end tests that run against both hosts.
 - `app.__rsgi__` MUST keep working with the stock `granian --interface rsgi` CLI (public RSGI only).

@@ -8,7 +8,7 @@ A FastAPI-style web framework that runs on the [flpit](https://pypi.org/project/
 pip install flpit-stoop          # or: uv add flpit-stoop
 ```
 
-The distribution is `flpit-stoop`; the code lives in the `flpit.stoop` package next to flpit itself (`from flpit.stoop import Stoop`). It installs a `stoop` command (also available as `flpit-stoop`). Requires flpit ≥ 0.4.2.dev1, whose package is extensible (`pkgutil.extend_path`) so `flpit.stoop` also imports from editable/dev installs.
+The distribution is `flpit-stoop`; the code lives in the `flpit.stoop` package next to flpit itself (`from flpit.stoop import Stoop`). It installs a `stoop` command (also available as `flpit-stoop`). Requires flpit ≥ 0.4.2.dev2: its package is extensible (`pkgutil.extend_path`), so `flpit.stoop` also imports from editable/dev installs, and it has the public `ThreadPool.queue` stoop dispatches with.
 
 ```python
 from dataclasses import dataclass
@@ -182,7 +182,6 @@ p99 latency was 2.5–4.9 ms for flpit-stoop and 10–45 ms for FastAPI. For rea
 ## Internals used, and known limitations
 
 * **Granian internals.** The direct host uses `CallbackScheduler._schedule_fn`, `RSGIWorker(...)`/`serve_mtr`, `WorkerSignal` and the duck-typed loop Granian calls `call_soon*` on. For that reason the Granian dependency is pinned to `>=2.8.9,<2.9`. `app.__rsgi__` uses only public RSGI.
-* **flpit internals.** Synchronous requests are queued with `flpit.task._get_runtime()._pool.queue`, the same thing `Task.run` does minus the Task object. flpit is pinned to `0.4.1`. If those internals are not available, stoop falls back to `Task.run`.
 * **flpit.json** handles dataclasses only, and by default leaves out fields that equal their default value (`JsonDefaultHandling.exclude`). Set `json_options=JsonSerializerOptions(default_handling=JsonDefaultHandling.include)` to include them.
 * **Granian's embedded RSGI server** (`--host-mode rsgi`) sends the server's WebSocket close frame late. A plain Granian RSGI app shows the same delay, and the direct host does not have it.
 * Endpoints whose annotations refer to classes defined *inside a function*, combined with `from __future__ import annotations`, cannot be resolved. This is the same limitation FastAPI has.
