@@ -54,11 +54,14 @@ class Route:
     responses: dict[int, Any] = field(default_factory=dict)
     # bytes; UNSET inherits from the group/app, None (UNLIMITED) turns the limit off
     max_body_size: Any = _UNSET
+    # MinDataRate; UNSET inherits from the group/app, None turns rate enforcement off
+    min_body_rate: Any = _UNSET
     # compiled at startup
     plan: EndpointPlan | None = None
     pipeline: Any = None
     fast: bool = False
     body_limit: Any = _UNSET  # effective limit after startup (UNSET: use the app's)
+    body_rate: Any = _UNSET   # effective minimum body rate after startup (UNSET: use the app's)
 
     @property
     def param_names(self) -> list[str]:
@@ -96,7 +99,7 @@ class Router:
     def __init__(
             self, prefix: str = "", *, tags: Sequence[str] | None = None,
             middleware: Sequence[Any] | None = None, timeout: float | None = None,
-            max_body_size: Any = _UNSET,
+            max_body_size: Any = _UNSET, min_body_rate: Any = _UNSET,
     ) -> None:
         if prefix and (not prefix.startswith("/") or prefix.endswith("/")):
             raise ValueError("prefix must start with '/' and not end with '/'")
@@ -106,6 +109,7 @@ class Router:
         self.timeout = timeout
         # A group's own limit; kept apart from Stoop.max_body_size (the app-wide default).
         self.group_max_body_size = max_body_size
+        self.group_min_body_rate = min_body_rate
         self.routes: list[Route | WebSocketRoute] = []
 
     # -- registration -------------------------------------------------------
@@ -121,6 +125,7 @@ class Router:
                 raise ValueError(f"unsupported HTTP method {method!r}")
         options.setdefault("timeout", self.timeout)
         options.setdefault("max_body_size", self.group_max_body_size)
+        options.setdefault("min_body_rate", self.group_min_body_rate)
         route = Route(self.prefix + path if path != "/" or not self.prefix else self.prefix, methods, endpoint,
                       **options)
         route.tags = [*self.tags, *route.tags]
@@ -180,7 +185,7 @@ class Router:
             copy = Route(**{f: getattr(route, f) for f in (
                 "path", "methods", "endpoint", "name", "status_code", "tags", "summary", "description",
                 "response_model", "timeout", "middleware", "include_in_schema", "deprecated", "operation_id",
-                "responses", "max_body_size",
+                "responses", "max_body_size", "min_body_rate",
             )})
             copy.path = (self.prefix + prefix + route.path).rstrip("/") or "/"
             copy.tags = [*self.tags, *(tags or []), *route.tags]
@@ -189,6 +194,8 @@ class Router:
                 copy.timeout = self.timeout
             if copy.max_body_size is _UNSET:
                 copy.max_body_size = self.group_max_body_size
+            if copy.min_body_rate is _UNSET:
+                copy.min_body_rate = self.group_min_body_rate
             self.routes.append(copy)
 
 

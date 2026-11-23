@@ -17,6 +17,7 @@ from websockets.sync.client import connect as ws_connect
 from flpit.stoop import (
     CancellationToken,
     Form,
+    MinDataRate,
     OperationCanceledError,
     Request,
     Stoop,
@@ -95,6 +96,10 @@ def build_app() -> Stoop:
     @app.post("/files")
     async def files(upload: UploadFile, label: str = Form()) -> dict:
         return {"label": label, "name": upload.filename, "size": upload.size, "head": upload.data[:4].hex()}
+
+    @app.post("/slow-body", min_body_rate=MinDataRate(1000, grace_period=0.2))
+    async def slow_body(request: Request) -> dict:
+        return {"size": len(await request.body())}
 
     @app.post("/limited", max_body_size=1024)
     async def limited(request: Request) -> dict:
@@ -177,6 +182,62 @@ def test_body_size_limit(server, chunked):
     assert post(1024) == (200, {"size": 1024})
     status, problem = post(4096)
     assert status == 413 and problem["limit"] == 1024
+
+
+def _raw_response(sock: socket.socket, timeout: float = 5.0) -> bytes:
+    sock.settimeout(timeout)
+    data = b""
+    try:
+        while b"\r\n\r\n" not in data:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except TimeoutError:
+        pass
+    return data
+
+
+def test_stalled_known_length_body_gets_408(server):
+    sock = socket.create_connection(("127.0.0.1", server.port))
+    started = time.perf_counter()
+    # Promises 500 bytes, sends 10, then stalls. Deadline: 0.2 s grace + 500 B / 1000 B/s = 0.7 s.
+    sock.sendall(b"POST /slow-body HTTP/1.1\r\nHost: t\r\nContent-Length: 500\r\n\r\n" + b"x" * 10)
+    response = _raw_response(sock)
+    elapsed = time.perf_counter() - started
+    sock.close()
+    assert response.startswith(b"HTTP/1.1 408"), response[:80]
+    assert 0.5 < elapsed < 4.0
+
+
+def test_trickling_chunked_body_gets_408(server):
+    sock = socket.create_connection(("127.0.0.1", server.port))
+    sock.sendall(b"POST /slow-body HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n")
+    started = time.perf_counter()
+    response = b""
+    sock.settimeout(0.05)
+    while time.perf_counter() - started < 4.0:
+        try:
+            sock.sendall(b"a\r\n" + b"x" * 10 + b"\r\n")  # 10 bytes / 50 ms = 200 B/s, below 1000 B/s
+        except OSError:
+            break
+        try:
+            response += sock.recv(4096)
+            if b"\r\n\r\n" in response:
+                break
+        except TimeoutError:
+            pass
+    if b"\r\n\r\n" not in response:
+        response += _raw_response(sock, 1.0)
+    sock.close()
+    assert response.startswith(b"HTTP/1.1 408"), response[:80]
+
+
+def test_body_at_normal_speed_is_unaffected(server):
+    c = conn(server)
+    c.request("POST", "/slow-body", body=b"x" * 100_000)
+    response = c.getresponse()
+    assert response.status == 200 and json.loads(response.read()) == {"size": 100_000}
 
 
 def test_multipart_upload(server):

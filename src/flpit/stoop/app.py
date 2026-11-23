@@ -39,8 +39,10 @@ from .di import ServiceCollection, ServiceProvider
 from .hosting import HealthStatus, run_health_checks
 from .http import (
     DEFAULT_MAX_BODY_SIZE,
+    DEFAULT_MIN_BODY_RATE,
     HTTPException,
     JSONResponse,
+    MinDataRate,
     ProblemDetails,
     Request,
     RequestAbortedError,
@@ -84,6 +86,7 @@ class Stoop(Router):
             default_timeout: float | None = None,
             shutdown_timeout: float = 10.0,
             max_body_size: int | None = DEFAULT_MAX_BODY_SIZE,
+            min_body_rate: MinDataRate | None = DEFAULT_MIN_BODY_RATE,
     ) -> None:
         super().__init__(timeout=default_timeout)
         self.title = title
@@ -95,6 +98,8 @@ class Stoop(Router):
         self.shutdown_timeout = shutdown_timeout
         # Bytes; None (UNLIMITED) disables the limit. Routes and groups can override it.
         self.max_body_size = max_body_size
+        # Slow-client protection for request bodies; None disables it. Routes and groups can override it.
+        self.min_body_rate = min_body_rate
         self.service_collection = services if services is not None else ServiceCollection()
         self.json = JsonCodec(json_options)
         self.state: dict[str, Any] = {}
@@ -240,6 +245,7 @@ class Stoop(Router):
         if route.status_code is None:
             route.status_code = 200
         route.body_limit = route.max_body_size
+        route.body_rate = route.min_body_rate
         route.fast = not plan.is_async and not plan.needs_body and not middleware
         route.pipeline = _compose(middleware, self._make_endpoint_call(route))
 

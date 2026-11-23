@@ -251,6 +251,7 @@ Each mismatch gets exactly one class:
 | Topic | stoop | ASP.NET Core | Reason |
 |---|---|---|---|
 | Default body limit | 30 MiB (31,457,280 bytes) | 30,000,000 bytes | Kestrel's number comes from IIS compatibility; there is no technical reason to copy it. Both use `None`/`null` for unlimited |
+| Minimum body data rate | 1 KiB/s after 10 s grace, 408 | Kestrel `MinRequestBodyDataRate`: 240 B/s after 5 s grace, 408 | same mechanism; round, more lenient numbers instead of Kestrel's |
 | Client disconnect status | 499 (internal, never received) | none / logged | not observable by the client |
 | Uploads | held in memory, bounded by the body limit | large forms buffered to disk | observable only through memory use (`PLATFORM` until streaming uploads exist) |
 | Default-valued JSON fields | omitted (flpit.json default handling) | included | flpit.json default; configurable |

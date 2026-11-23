@@ -4,7 +4,10 @@ from __future__ import annotations
 import inspect
 import mimetypes
 import os
+import threading
+import time
 from collections.abc import AsyncIterable, Iterable, Mapping
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote_plus
@@ -34,6 +37,9 @@ __all__ = [
     "Results",
     "RequestAbortedError",
     "PayloadTooLargeError",
+    "RequestTimeoutError",
+    "MinDataRate",
+    "DEFAULT_MIN_BODY_RATE",
     "UNLIMITED",
     "DEFAULT_MAX_BODY_SIZE",
 ]
@@ -56,6 +62,126 @@ UNLIMITED: Any = None
 """Pass as ``max_body_size`` to turn the body size limit off (for an app or a route)."""
 
 DEFAULT_MAX_BODY_SIZE = 30 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class MinDataRate:
+    """Minimum rate at which a request body must arrive (slow-client protection).
+
+    After ``grace_period`` seconds the client must have sent at least
+    ``bytes_per_second`` x (elapsed - grace_period) bytes; otherwise the request
+    fails with 408. This catches stalled clients as well as clients that trickle
+    data just fast enough to dodge an idle timeout.
+    """
+
+    bytes_per_second: float
+    grace_period: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not self.bytes_per_second > 0:
+            raise ValueError("bytes_per_second must be > 0")
+        if not self.grace_period >= 0:
+            raise ValueError("grace_period must be >= 0")
+
+
+DEFAULT_MIN_BODY_RATE = MinDataRate(bytes_per_second=1024, grace_period=10.0)
+"""1 KiB/s after 10 s: lenient enough for slow mobile links, strict enough to drop stalled or trickling clients."""
+
+
+class _Heartbeat:
+    """One background tick (like Kestrel's heartbeat) that checks all body reads in progress.
+
+    Per request this costs a set insert and removal instead of arming and cancelling a
+    timer; deadlines are enforced to within one tick, plenty with a multi-second grace.
+    The thread only runs while reads are being watched.
+    """
+
+    interval = 1.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._watches: set[_BodyRateWatch] = set()
+        self._thread: threading.Thread | None = None
+
+    def add(self, watch: _BodyRateWatch) -> None:
+        with self._lock:
+            self._watches.add(watch)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="stoop-heartbeat", daemon=True)
+                self._thread.start()
+
+    def discard(self, watch: _BodyRateWatch) -> None:
+        with self._lock:
+            self._watches.discard(watch)
+
+    def _run(self) -> None:
+        while True:
+            time.sleep(self.interval)
+            now = time.monotonic()
+            with self._lock:
+                if not self._watches:
+                    self._thread = None
+                    return
+                overdue = [w for w in self._watches if w.due < now]
+            for watch in overdue:
+                watch.expire()
+
+
+_HEARTBEAT = _Heartbeat()
+
+
+class _BodyRateWatch:
+    """Enforces a MinDataRate over all reads of one request body (checked by the shared heartbeat)."""
+
+    __slots__ = ("rate", "bridge", "start", "due", "pending", "expired", "__weakref__")
+
+    def __init__(self, rate: MinDataRate, bridge: IOBridge) -> None:
+        self.rate = rate
+        self.bridge = bridge
+        self.start = time.monotonic()
+        self.due = float("inf")
+        self.pending: Any = None
+        self.expired = False
+
+    def deadline(self, received: int) -> float:
+        """The moment by which more than ``received`` bytes must have arrived."""
+        return self.start + self.rate.grace_period + received / self.rate.bytes_per_second
+
+    async def wait(self, awaitable: Any, received: int) -> Any:
+        if self.expired:
+            self.bridge.cancel(awaitable)
+            raise RequestTimeoutError()
+        done = getattr(awaitable, "done", None)
+        if done is None or done():
+            return await self.bridge.wait(awaitable)  # data already here: nothing to watch
+        due = self.deadline(received)
+        if due <= time.monotonic():
+            self.expired = True
+            self.bridge.cancel(awaitable)
+            raise RequestTimeoutError()
+        self.due = due
+        self.pending = awaitable
+        _HEARTBEAT.add(self)
+        try:
+            return await self.bridge.wait(awaitable)
+        except Exception as error:
+            if self.expired:
+                raise RequestTimeoutError() from error
+            raise
+        finally:
+            _HEARTBEAT.discard(self)
+            self.pending = None
+            self.due = float("inf")
+
+    def expire(self) -> None:
+        # Runs on the heartbeat thread: flag, then cancel the pending Granian read.
+        self.expired = True
+        pending = self.pending
+        if pending is not None:
+            self.bridge.cancel(pending)
+
+    def close(self) -> None:
+        _HEARTBEAT.discard(self)
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +298,24 @@ class Request:
         return self.app.max_body_size
 
     @property
+    def min_body_rate(self) -> MinDataRate | None:
+        """The minimum body data rate that applies to this request (None: no rate enforced)."""
+        route = self.route
+        if route is not None and route.body_rate is not _UNSET:
+            return route.body_rate
+        return self.app.min_body_rate
+
+    def _rate_watch(self) -> _BodyRateWatch | None:
+        rate = self.min_body_rate
+        if rate is None:
+            return None
+        watch = self.state.get("_rate_watch")
+        if watch is None:
+            # The clock starts with the first body read, which follows routing and binding immediately.
+            watch = self.state["_rate_watch"] = _BodyRateWatch(rate, self.bridge)
+        return watch
+
+    @property
     def content_length(self) -> int | None:
         raw = self.scope.headers.get("content-length")
         if raw is None:
@@ -195,12 +339,22 @@ class Request:
             declared = self._check_declared_length(limit)
             if limit is None or declared is not None:
                 # Known length (already checked) or no limit: let Granian read it in one go.
+                watch = self._rate_watch() if declared is not None else None
                 try:
-                    body = await self.bridge.wait(self.proto())
+                    if watch is not None:
+                        # The whole body is due by start + grace + length / rate.
+                        body = await watch.wait(self.proto(), max(declared - 1, 0))
+                    else:
+                        body = await self.bridge.wait(self.proto())
+                except RequestTimeoutError:
+                    raise
                 except Exception as error:
                     if self.is_aborted:
                         raise RequestAbortedError("client disconnected while sending the body") from error
                     raise
+                finally:
+                    if watch is not None:
+                        watch.close()
                 body = bytes(body)
             else:
                 # Chunked / unknown length: count while reading, stop at the limit.
@@ -237,6 +391,7 @@ class Request:
 
     async def _read_chunks(self, limit: int | None):
         iterator = self.proto.__aiter__()
+        watch = self._rate_watch()
         received = 0
         while True:
             try:
@@ -244,9 +399,14 @@ class Request:
             except StopAsyncIteration:
                 return
             try:
-                chunk = await self.bridge.wait(pending)
+                if watch is not None:
+                    chunk = await watch.wait(pending, received)
+                else:
+                    chunk = await self.bridge.wait(pending)
             except StopAsyncIteration:
                 return
+            except RequestTimeoutError:
+                raise
             except Exception as error:
                 if self.is_aborted:
                     raise RequestAbortedError("client disconnected while sending the body") from error
@@ -311,8 +471,11 @@ class Request:
         self._cts.cancel_after(seconds)
 
     def _complete(self) -> None:
-        """Release per-request resources (disconnect watch, token source)."""
+        """Release per-request resources (disconnect watch, token source, body rate timer)."""
         self._completed = True
+        watch = self.state.get("_rate_watch")
+        if watch is not None:
+            watch.close()
         disconnect = self._disconnect
         if disconnect is not None:
             self._disconnect = None
@@ -611,6 +774,13 @@ class PayloadTooLargeError(HTTPException):
         self.limit = limit
         super().__init__(413, f"Request body exceeds the limit of {limit} bytes", headers={"connection": "close"},
                          limit=limit)
+
+
+class RequestTimeoutError(HTTPException):
+    """The request body arrived slower than the applicable ``min_body_rate`` (408)."""
+
+    def __init__(self) -> None:
+        super().__init__(408, "The request body was not received fast enough", headers={"connection": "close"})
 
 
 class Results:
