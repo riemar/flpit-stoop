@@ -38,6 +38,7 @@ from .binding import RequestValidationError, compile_endpoint
 from .di import ServiceCollection, ServiceProvider
 from .hosting import HealthStatus, run_health_checks
 from .http import (
+    DEFAULT_MAX_BODY_SIZE,
     HTTPException,
     JSONResponse,
     ProblemDetails,
@@ -82,6 +83,7 @@ class Stoop(Router):
             docs_url: str | None = "/docs",
             default_timeout: float | None = None,
             shutdown_timeout: float = 10.0,
+            max_body_size: int | None = DEFAULT_MAX_BODY_SIZE,
     ) -> None:
         super().__init__(timeout=default_timeout)
         self.title = title
@@ -91,6 +93,8 @@ class Stoop(Router):
         self.openapi_url = openapi_url
         self.docs_url = docs_url
         self.shutdown_timeout = shutdown_timeout
+        # Bytes; None (UNLIMITED) disables the limit. Routes and groups can override it.
+        self.max_body_size = max_body_size
         self.service_collection = services if services is not None else ServiceCollection()
         self.json = JsonCodec(json_options)
         self.state: dict[str, Any] = {}
@@ -235,6 +239,7 @@ class Stoop(Router):
             return
         if route.status_code is None:
             route.status_code = 200
+        route.body_limit = route.max_body_size
         route.fast = not plan.is_async and not plan.needs_body and not middleware
         route.pipeline = _compose(middleware, self._make_endpoint_call(route))
 

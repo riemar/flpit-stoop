@@ -33,6 +33,9 @@ __all__ = [
     "ProblemDetails",
     "Results",
     "RequestAbortedError",
+    "PayloadTooLargeError",
+    "UNLIMITED",
+    "DEFAULT_MAX_BODY_SIZE",
 ]
 
 type HeaderList = list[tuple[str, str]]
@@ -40,6 +43,19 @@ type HeaderList = list[tuple[str, str]]
 
 class RequestAbortedError(Exception):
     """The client went away before the response could be sent."""
+
+
+class _Unset:
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+_UNSET: Any = _Unset()
+
+UNLIMITED: Any = None
+"""Pass as ``max_body_size`` to turn the body size limit off (for an app or a route)."""
+
+DEFAULT_MAX_BODY_SIZE = 30 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -133,35 +149,91 @@ class Request:
 
     # -- body ---------------------------------------------------------------
 
+    @property
+    def max_body_size(self) -> int | None:
+        """The body size limit in bytes that applies to this request (None: unlimited)."""
+        route = self.route
+        if route is not None and route.body_limit is not _UNSET:
+            return route.body_limit
+        return self.app.max_body_size
+
+    @property
+    def content_length(self) -> int | None:
+        raw = self.scope.headers.get("content-length")
+        if raw is None:
+            return None
+        try:
+            return int(raw)
+        except ValueError:
+            raise HTTPException(400, "Invalid Content-Length header") from None
+
+    def _check_declared_length(self, limit: int | None) -> int | None:
+        declared = self.content_length
+        if limit is not None and declared is not None and declared > limit:
+            raise PayloadTooLargeError(limit)
+        return declared
+
     async def body(self) -> bytes:
+        """The whole request body (buffered once). Raises 413 beyond ``max_body_size``."""
         body = self._body
         if body is None:
-            try:
-                body = await self.bridge.wait(self.proto())
-            except Exception as error:
-                if self.is_aborted:
-                    raise RequestAbortedError("client disconnected while sending the body") from error
-                raise
-            self._body = body = bytes(body)
+            limit = self.max_body_size
+            declared = self._check_declared_length(limit)
+            if limit is None or declared is not None:
+                # Known length (already checked) or no limit: let Granian read it in one go.
+                try:
+                    body = await self.bridge.wait(self.proto())
+                except Exception as error:
+                    if self.is_aborted:
+                        raise RequestAbortedError("client disconnected while sending the body") from error
+                    raise
+                body = bytes(body)
+            else:
+                # Chunked / unknown length: count while reading, stop at the limit.
+                parts = []
+                async for chunk in self._read_chunks(limit):
+                    parts.append(chunk)
+                body = b"".join(parts)
+            self._body = body
         return body
 
     async def json(self, annotation: Any = Any) -> Any:
         return self.app.json.decode(await self.body(), annotation)
 
     async def stream(self):
-        """Iterate the request body in chunks as they arrive (no buffering)."""
+        """Iterate the request body in chunks as they arrive (no buffering).
+
+        The ``max_body_size`` limit applies to the running total (413 when exceeded).
+        """
         if self._body is not None:
             yield self._body
             return
+        limit = self.max_body_size
+        self._check_declared_length(limit)
+        async for chunk in self._read_chunks(limit):
+            yield chunk
+
+    async def _read_chunks(self, limit: int | None):
         iterator = self.proto.__aiter__()
+        received = 0
         while True:
             try:
                 pending = iterator.__anext__()
             except StopAsyncIteration:
                 return
-            chunk = await self.bridge.wait(pending)
+            try:
+                chunk = await self.bridge.wait(pending)
+            except StopAsyncIteration:
+                return
+            except Exception as error:
+                if self.is_aborted:
+                    raise RequestAbortedError("client disconnected while sending the body") from error
+                raise
             if not chunk:
                 return
+            received += len(chunk)
+            if limit is not None and received > limit:
+                raise PayloadTooLargeError(limit)
             yield bytes(chunk)
 
     # -- services -----------------------------------------------------------
@@ -508,6 +580,15 @@ class HTTPException(Exception):
 
     def to_problem(self) -> ProblemDetails:
         return ProblemDetails(self.status_code, detail=self.detail, **self.extensions)
+
+
+class PayloadTooLargeError(HTTPException):
+    """The request body exceeds the applicable ``max_body_size`` (413)."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        super().__init__(413, f"Request body exceeds the limit of {limit} bytes", headers={"connection": "close"},
+                         limit=limit)
 
 
 class Results:

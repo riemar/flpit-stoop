@@ -276,7 +276,9 @@ class TestClient:
     def start(
             self, method: str, url: str, *, json: Any = None, content: bytes | str | None = None,
             headers: Mapping[str, str] | None = None, params: Mapping[str, Any] | None = None,
+            chunked: bool = False,
     ) -> PendingCall:
+        """Start a request. ``chunked=True`` sends the body without a Content-Length header."""
         if not self.app.started:
             self.app.startup()
         parts = urlsplit(url)
@@ -291,7 +293,9 @@ class TestClient:
             header_items.append(("content-type", "application/json"))
         elif content is not None:
             body = content.encode() if isinstance(content, str) else content
-        if body:
+        if chunked:
+            header_items.append(("transfer-encoding", "chunked"))
+        elif body:
             header_items.append(("content-length", str(len(body))))
         scope = _Scope(method.upper(), parts.path or "/", query, header_items)
         proto = _Proto(body)

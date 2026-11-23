@@ -21,11 +21,14 @@ from .di import (
 )
 from .hosting import BackgroundService, HealthCheckResult, HealthStatus
 from .http import (
+    DEFAULT_MAX_BODY_SIZE,
+    UNLIMITED,
     EventStreamResponse,
     FileResponse,
     HTMLResponse,
     HTTPException,
     JSONResponse,
+    PayloadTooLargeError,
     PlainTextResponse,
     ProblemDetails,
     RedirectResponse,
@@ -60,6 +63,9 @@ __all__ = [
     "ServerSentEvent",
     "Results",
     "HTTPException",
+    "PayloadTooLargeError",
+    "UNLIMITED",
+    "DEFAULT_MAX_BODY_SIZE",
     "ProblemDetails",
     "RequestValidationError",
     "Path",

@@ -89,6 +89,10 @@ def build_app() -> Stoop:
     async def echo_size(request: Request) -> dict:
         return {"size": len(await request.body())}
 
+    @app.post("/limited", max_body_size=1024)
+    async def limited(request: Request) -> dict:
+        return {"size": len(await request.body())}
+
     @app.websocket("/ws/{room}")
     async def chat(socket: WebSocket, room: str, upper: bool = False):
         await socket.accept()
@@ -149,6 +153,23 @@ def test_large_body(server):
     c = conn(server)
     c.request("POST", "/echo-size", body=b"x" * 3_000_000)
     assert json.loads(c.getresponse().read()) == {"size": 3_000_000}
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+def test_body_size_limit(server, chunked):
+    def post(size):
+        c = conn(server)
+        body = b"x" * size
+        if chunked:
+            c.request("POST", "/limited", body=iter([body[:size // 2], body[size // 2:]]), encode_chunked=True)
+        else:
+            c.request("POST", "/limited", body=body)
+        response = c.getresponse()
+        return response.status, json.loads(response.read())
+
+    assert post(1024) == (200, {"size": 1024})
+    status, problem = post(4096)
+    assert status == 413 and problem["limit"] == 1024
 
 
 def test_handlers_run_on_flpit_workers(server):
