@@ -294,12 +294,15 @@ def main() -> int:
     parser.add_argument("--server-cpus", help="pin the server, e.g. 0-3 (needs taskset)")
     parser.add_argument("--client-cpus", help="pin the clients, e.g. 4-7")
     parser.add_argument("--runtime-threads", type=int, default=2)
-    parser.add_argument("--max-memory-growth", type=float, default=0.05, help="allowed RSS growth (fraction)")
+    parser.add_argument("--max-memory-growth", type=float, default=None,
+                        help="allowed RSS growth (fraction; default 0.05, 0.15 with --smoke: 60 s is mostly warm-up)")
     parser.add_argument("--output-dir", default=str(HERE / "results"))
     parser.add_argument("--scenarios", help="comma-separated subset, e.g. json,upload (to isolate a finding)")
     args = parser.parse_args()
     if args.smoke:
         args.duration, args.interval, args.idle = 60.0, 2.0, 5.0
+    if args.max_memory_growth is None:
+        args.max_memory_growth = 0.15 if args.smoke else 0.05
     if not Path("/proc/self/status").exists():
         sys.exit("the soak test reads /proc and needs Linux")
 
