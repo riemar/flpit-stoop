@@ -10,18 +10,36 @@ uv run python tests/differential/run.py          # full report, passing scenario
 
 ## The ASP.NET Core side
 
-It runs automatically when `dotnet` (an SDK for .NET 8 or newer) is on PATH: the oracle app in
-`oracles/aspnet/Web` is built once per run and started on a free port. Without dotnet it's reported as not run,
-and only stoop's hosts and the RFC assertions are checked.
-
-To run the oracle yourself, for example on another machine or another .NET version:
+The oracle is an ASP.NET Core app (`oracles/aspnet/Web`) on .NET 10 or newer. By default it runs in Docker, so no
+local .NET SDK is needed:
 
 ```bash
-ASPNETCORE_URLS=http://127.0.0.1:5099 dotnet run -c Release --project tests/differential/oracles/aspnet/Web
-STOOP_DIFF_ASPNET_URL=http://127.0.0.1:5099 uv run python tests/differential/run.py
+uv run python tests/differential/run.py                            # Docker if available, else a local SDK
+STOOP_DIFF_ASPNET=docker uv run python tests/differential/run.py   # Docker only; an error if it can't start
+STOOP_DIFF_DOTNET=11.0 uv run python tests/differential/run.py     # a newer .NET (image tags and target)
 ```
 
-`-p:TargetFramework=net10.0` (with `dotnet build`) compares another .NET release.
+The first run builds the image `stoop-diff-aspnet:net10.0` from `oracles/aspnet/Dockerfile` (it pulls
+`mcr.microsoft.com/dotnet/sdk` and `aspnet`); later runs reuse Docker's cache. Each run starts a container on a
+free local port and stops it afterwards.
+
+`STOOP_DIFF_ASPNET` chooses where the oracle comes from:
+
+| value | oracle |
+|---|---|
+| `auto` (default) | Docker if the daemon answers, else a local .NET SDK of that version or newer, else not run |
+| `docker` | Docker only |
+| `dotnet` | the local SDK only |
+| `off` | not run (normal CI does this; the comparison runs in `.github/workflows/differential.yml`) |
+
+When Docker or the SDK is there but the oracle can't start, the run stops with the build or container output, rather
+than quietly skipping the gold standard. To use an oracle you started yourself:
+
+```bash
+docker build -t stoop-diff-aspnet:net10.0 tests/differential/oracles/aspnet
+docker run --rm -p 127.0.0.1:5099:8080 stoop-diff-aspnet:net10.0
+STOOP_DIFF_ASPNET_URL=http://127.0.0.1:5099 uv run python tests/differential/run.py
+```
 
 ## How it fits together
 

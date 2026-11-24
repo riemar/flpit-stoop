@@ -1,0 +1,36 @@
+# Differential tests against the ASP.NET Core gold standard (.NET 10+, in Docker). See tests/differential/README.md.
+name: differential
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"  # Mondays
+  workflow_dispatch:
+    inputs:
+      dotnet:
+        description: ".NET version for the oracle (10.0 or newer)"
+        default: "10.0"
+
+permissions:
+  contents: read
+
+jobs:
+  differential:
+    name: aspnet net${{ inputs.dotnet || '10.0' }} / py3.14t
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.14t"
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Differential report
+        run: uv run --frozen python tests/differential/run.py
+        env:
+          STOOP_DIFF_ASPNET: docker
+          STOOP_DIFF_DOTNET: ${{ inputs.dotnet || '10.0' }}

@@ -59,6 +59,8 @@ jobs:
 
       - name: Tests
         run: uv run --frozen pytest -q
+        env:
+          STOOP_DIFF_ASPNET: "off"  # the ASP.NET Core comparison runs in differential.yml
 
       - name: Build and check distribution
         run: |

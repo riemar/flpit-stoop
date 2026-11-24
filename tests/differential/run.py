@@ -18,7 +18,7 @@ def main() -> int:
     try:
         gold = servers.aspnet()
         if gold is None:
-            print("ASP.NET Core oracle: not run (no dotnet on PATH, STOOP_DIFF_ASPNET_URL not set)\n")
+            print("ASP.NET Core oracle: not run (STOOP_DIFF_ASPNET=off, or no Docker and no local .NET 10+ SDK)\n")
         else:
             started.append(gold)
         failed = 0

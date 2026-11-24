@@ -1,12 +1,12 @@
 // The differential-test endpoints, ASP.NET Core side (the gold standard). Same intent as apps/stoop_app.py.
-// Run: ASPNETCORE_URLS=http://127.0.0.1:5099 dotnet run --project tests/differential/oracles/aspnet/Web
+// Run: see tests/differential/README.md (Docker, or a local .NET 10+ SDK).
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 
 const long Limit = 1024;
 
-var builder = WebApplication.CreateSlimBuilder(args);
+var builder = WebApplication.CreateBuilder(args);
 builder.Logging.ClearProviders();
 builder.Services.AddProblemDetails();  // stoop answers errors with RFC 9457 problem details too
 var app = builder.Build();
