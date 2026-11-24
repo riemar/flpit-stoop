@@ -259,6 +259,10 @@ Each mismatch gets exactly one class:
 - **Validation failures:** 400, `type` `https://tools.ietf.org/html/rfc9110#section-15.5.1`, title "One or more
   validation errors occurred.", `errors` maps each parameter name to its messages. Message texts are stoop's own
   and are not compared. (FastAPI answers 422 with a list. That difference is `FASTAPI_INFO`.)
+- **Problem `type`:** the status code's RFC 9110 section (`https://tools.ietf.org/html/rfc9110#section-15.5.14` for
+  413), as ASP.NET Core's problem details defaults; `about:blank` for codes RFC 9110 doesn't define (418, 429, 499).
+  Found by the first differential slice against ASP.NET Core 10.0.15 (stoop sent `about:blank` everywhere).
+  ASP.NET's `traceId` extension is not compared.
 
 ---
 

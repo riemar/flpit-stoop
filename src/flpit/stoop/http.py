@@ -741,15 +741,34 @@ class EventStreamResponse(StreamingResponse):
 # Errors
 # ---------------------------------------------------------------------------
 
+#: RFC 9110 sections of the status codes it defines, used as the default problem ``type`` (as ASP.NET Core does).
+_RFC9110_SECTIONS: dict[int, str] = {
+    **{status: f"15.5.{index}" for index, status in enumerate(
+        (400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417), start=1)},
+    421: "15.5.20", 422: "15.5.21", 426: "15.5.22",  # 418 (15.5.19) is reserved and unused
+    **{status: f"15.6.{index}" for index, status in enumerate((500, 501, 502, 503, 504, 505), start=1)},
+}
+
+
+def problem_type(status: int) -> str:
+    """The default problem ``type``: the status code's RFC 9110 section, or ``about:blank`` (RFC 9457 §4.2.1)."""
+    section = _RFC9110_SECTIONS.get(status)
+    return f"https://tools.ietf.org/html/rfc9110#section-{section}" if section else "about:blank"
+
+
 class ProblemDetails(dict[str, Any]):
-    """RFC 9457 problem details (``application/problem+json``)."""
+    """RFC 9457 problem details (``application/problem+json``).
+
+    ``type`` defaults to the status code's RFC 9110 section (``about:blank`` for codes RFC 9110 doesn't define),
+    like ASP.NET Core's problem details defaults.
+    """
 
     def __init__(
             self, status: int, title: str | None = None, detail: Any = None,
-            type: str = "about:blank", instance: str | None = None, **extensions: Any,
+            type: str | None = None, instance: str | None = None, **extensions: Any,
     ) -> None:
         super().__init__()
-        self["type"] = type
+        self["type"] = type if type is not None else problem_type(status)
         self["title"] = title or _phrase(status)
         self["status"] = status
         if detail is not None:

@@ -676,3 +676,28 @@ def test_flp_queries_work_inside_handlers():
 
     with TestClient(app) as client:
         assert client.get("/top?n=2").json() == [{"itemId": 9, "name": "item9"}, {"itemId": 8, "name": "item8"}]
+
+
+@pytest.mark.parametrize(("status", "section"), [
+    (400, "15.5.1"), (404, "15.5.5"), (405, "15.5.6"), (408, "15.5.9"), (413, "15.5.14"),
+    (415, "15.5.16"), (422, "15.5.21"), (500, "15.6.1"), (503, "15.6.4"),
+])
+def test_problem_type_is_the_rfc9110_section(status, section):
+    # Same defaults as ASP.NET Core's problem details (checked by tests/differential for 413).
+    from flpit.stoop.http import ProblemDetails, problem_type
+    assert problem_type(status) == f"https://tools.ietf.org/html/rfc9110#section-{section}"
+    assert ProblemDetails(status)["type"] == problem_type(status)
+
+
+@pytest.mark.parametrize("status", [418, 429, 499])
+def test_problem_type_is_about_blank_for_codes_rfc9110_does_not_define(status):
+    from flpit.stoop.http import ProblemDetails
+    assert ProblemDetails(status)["type"] == "about:blank"
+    assert ProblemDetails(status, type="https://example.com/x")["type"] == "https://example.com/x"
+
+
+def test_not_found_problem_has_the_rfc9110_type():
+    with TestClient(Stoop()) as client:
+        response = client.get("/missing")
+    assert response.status_code == 404
+    assert response.json()["type"] == "https://tools.ietf.org/html/rfc9110#section-15.5.5"
