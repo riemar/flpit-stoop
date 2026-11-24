@@ -1,9 +1,9 @@
-"""The first differential slice (testplan §13): the body size limit on stoop's two hosts, RFC assertions, and
-ASP.NET Core when available (``dotnet`` on PATH, or ``STOOP_DIFF_ASPNET_URL``)."""
+"""Differential scenarios (testplan §13): stoop's two hosts, RFC assertions, and ASP.NET Core when available
+(see README.md: Docker, a local .NET 10+ SDK, or ``STOOP_DIFF_ASPNET_URL``)."""
 import pytest
 from harness import compare, report, scenario
 
-SCENARIOS = scenario.load("bodies.toml")
+SCENARIOS = scenario.load()
 
 
 @pytest.mark.parametrize("case", SCENARIOS, ids=[s.id for s in SCENARIOS])

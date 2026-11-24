@@ -17,6 +17,7 @@ class Scenario:
     path: str
     body: bytes
     chunk: int | None
+    pace: tuple[int, float] | None  # (bytes per piece, seconds between pieces): a slow client
     observe: tuple[str, ...]
     references: tuple[str, ...]
     expect: dict[str, Any] = field(default_factory=dict)  # RFC-level expectations (see rfc.py)
@@ -24,7 +25,10 @@ class Scenario:
 
     @property
     def headers(self) -> dict[str, str]:
-        return {"Content-Type": "application/json", "x-scenario": self.id}
+        headers = {"x-scenario": self.id}
+        if self.body:
+            headers["Content-Type"] = "application/json"
+        return headers
 
 
 def json_body_of_size(size: int) -> bytes:
@@ -40,9 +44,12 @@ def load(name: str = "*.toml") -> list[Scenario]:
     for file in sorted(SCENARIOS.glob(name)):
         for raw in tomllib.loads(file.read_text())["scenario"]:
             request = raw["request"]
+            size = request.get("json_size")
+            pace = request.get("pace")
             scenarios.append(Scenario(
                 id=raw["id"], method=request["method"], path=request["path"],
-                body=json_body_of_size(request["json_size"]), chunk=request.get("chunk"),
+                body=json_body_of_size(size) if size is not None else b"", chunk=request.get("chunk"),
+                pace=(pace["piece"], float(pace["every"])) if pace else None,
                 observe=tuple(raw["observe"]), references=tuple(raw.get("references", ("rfc", "aspnet"))),
                 expect=raw.get("expect", {}), regression=raw.get("regression"),
             ))

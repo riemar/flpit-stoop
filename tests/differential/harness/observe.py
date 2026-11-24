@@ -1,6 +1,7 @@
 """Raw HTTP/1.1 over a socket, so every server receives byte-identical requests."""
 from __future__ import annotations
 
+import select
 import socket
 import time
 from dataclasses import dataclass, field
@@ -16,8 +17,9 @@ class Observation:
     error: str | None = None    # e.g. no response at all
 
 
-def build_request(method: str, path: str, headers: dict[str, str], body: bytes, chunk: int | None) -> list[bytes]:
-    """The request as the pieces sent one after another (head, then body or chunks)."""
+def build_request(method: str, path: str, headers: dict[str, str], body: bytes, chunk: int | None,
+                  piece: int | None = None) -> list[bytes]:
+    """The request as the pieces sent one after another (head, then body, chunks or paced pieces)."""
     lines = [f"{method} {path} HTTP/1.1", "Host: oracle"]
     lines += [f"{name}: {value}" for name, value in headers.items()]
     if chunk:
@@ -30,15 +32,28 @@ def build_request(method: str, path: str, headers: dict[str, str], body: bytes, 
             part = body[start:start + chunk]
             pieces.append(f"{len(part):x}\r\n".encode() + part + b"\r\n")
         pieces.append(b"0\r\n\r\n")
+    elif body and piece:
+        pieces += [body[start:start + piece] for start in range(0, len(body), piece)]
     elif body:
         pieces.append(body)
     return pieces
 
 
-def exchange(host: str, port: int, pieces: list[bytes], timeout: float = 5.0) -> Observation:
-    """Send the pieces (stopping quietly if the server closes early), then read one response."""
+def exchange(host: str, port: int, pieces: list[bytes], timeout: float = 5.0,
+             every: float | None = None) -> Observation:
+    """Send the pieces (stopping quietly if the server answers or closes early), then read one response.
+
+    With ``every``, the body pieces go out that many seconds apart (a slow client), and sending stops as soon as
+    the server has started to answer.
+    """
+    if every:
+        timeout += every * len(pieces)
     with socket.create_connection((host, port), timeout=timeout) as sock:
-        for piece in pieces:
+        for index, piece in enumerate(pieces):
+            if every and index > 0:
+                readable, _, _ = select.select([sock], [], [], every)
+                if readable:
+                    break  # the server answered before the body was complete
             try:
                 sock.sendall(piece)
             except (BrokenPipeError, ConnectionResetError):

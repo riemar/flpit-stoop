@@ -26,6 +26,22 @@ def check(scenario: Scenario, observation: Observation) -> list[Finding]:
     if expected == "content_too_large" and observation.status != 413:
         # RFC 9110 §15.5.14: 413 is the status for a request content larger than the server is willing to process.
         findings.append(Finding("RFC 9110 §15.5.14", "MUST", f"an over-limit body got {observation.status}"))
+    if expected == "not_found" and observation.status != 404:
+        findings.append(Finding("RFC 9110 §15.5.5", "MUST", f"no matching resource got {observation.status}"))
+    if expected == "bad_request" and observation.status != 400:
+        findings.append(Finding("RFC 9110 §15.5.1", "MUST", f"an invalid request got {observation.status}"))
+    if expected == "method_not_allowed":
+        if observation.status != 405:
+            findings.append(Finding("RFC 9110 §15.5.6", "MUST", f"an unsupported method got {observation.status}"))
+        elif "allow" not in observation.headers:
+            # RFC 9110 §15.5.6: the origin server MUST generate an Allow header field in a 405 response.
+            findings.append(Finding("RFC 9110 §15.5.6", "MUST", "405 without an Allow header"))
+    if expected == "request_timeout":
+        if observation.status != 408:
+            findings.append(Finding("RFC 9110 §15.5.9", "MUST", f"a too-slow request body got {observation.status}"))
+        elif "close" not in observation.headers.get("connection", "").lower():
+            # RFC 9110 §15.5.9: a server SHOULD send the "close" connection option in a 408 response.
+            findings.append(Finding("RFC 9110 §15.5.9", "SHOULD", "408 without Connection: close"))
     if observation.closed_after and "close" not in observation.headers.get("connection", "").lower():
         # RFC 9112 §9.6: a server that intends to close the connection SHOULD send "Connection: close".
         findings.append(Finding("RFC 9112 §9.6", "SHOULD", "closed the connection without Connection: close"))

@@ -8,9 +8,11 @@ from __future__ import annotations
 import threading
 from collections import Counter
 
-from flpit.stoop import Request, Router, Stoop
+from flpit.stoop import MinDataRate, Request, Router, Stoop
 
 LIMIT = 1024
+#: The same minimum body data rate on both sides: 1000 B/s after a 2 s grace period (Kestrel needs > 1 s).
+SLOW_RATE = MinDataRate(1000, 2.0)
 
 _lock = threading.Lock()
 _invoked: Counter[str] = Counter()
@@ -38,6 +40,24 @@ def build() -> Stoop:
         return {"keys": len(payload)}
 
     app.include_router(group)
+
+    # Routing slice: a route constraint, the wrong method, trailing slashes.
+    @app.get("/items/{item_id:int}")
+    def item(item_id: int, request: Request) -> dict:
+        _record(request)
+        return {"id": item_id}
+
+    # Validation slice: a required int query parameter (ASP.NET side: [ApiController] with [BindRequired]).
+    @app.get("/search")
+    def search(limit: int, request: Request) -> dict:
+        _record(request)
+        return {"limit": limit}
+
+    # Minimum body data rate slice.
+    @app.post("/slow", min_body_rate=SLOW_RATE)
+    def slow(payload: dict, request: Request) -> dict:
+        _record(request)
+        return {"keys": len(payload)}
 
     @app.get("/_trace/{scenario}")
     def trace(scenario: str) -> dict:

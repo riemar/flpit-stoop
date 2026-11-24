@@ -1,0 +1,21 @@
+# Validation slice: GET /search with a required int query parameter `limit`.
+# ASP.NET side: an [ApiController] action with [FromQuery, BindRequired] int limit (stoop's 400 follows it).
+
+[[scenario]]
+id = "validation-query-ok"
+request = { method = "GET", path = "/search?limit=7" }
+observe = ["status", "header:content-type", "json:limit", "invoked"]
+expect = { status_class = "success" }
+
+[[scenario]]
+id = "validation-query-missing"
+request = { method = "GET", path = "/search" }
+# Message texts are stoop's own and not compared; which parameters have errors is.
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "jsonkeys:errors", "invoked"]
+expect = { status_class = "bad_request" }
+
+[[scenario]]
+id = "validation-query-not-an-int"
+request = { method = "GET", path = "/search?limit=abc" }
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "jsonkeys:errors", "invoked"]
+expect = { status_class = "bad_request" }

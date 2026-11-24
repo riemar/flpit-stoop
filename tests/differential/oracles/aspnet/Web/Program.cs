@@ -3,12 +3,20 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 
 const long Limit = 1024;
+// The same minimum body data rate on both sides: 1000 B/s after a 2 s grace period (Kestrel needs > 1 s).
+var slowRate = new MinDataRate(bytesPerSecond: 1000, gracePeriod: TimeSpan.FromSeconds(2));
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Logging.ClearProviders();
 builder.Services.AddProblemDetails();  // stoop answers errors with RFC 9457 problem details too
+builder.Services.AddControllers();     // validation slice: stoop's 400 follows [ApiController]
+builder.Services.AddSingleton<Trace>();
 var app = builder.Build();
 
 // An API set up for problem details: exceptions and bodiless error responses (such as the 413 from body
@@ -16,11 +24,7 @@ var app = builder.Build();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 
-var invoked = new ConcurrentDictionary<string, int>();
-void Record(HttpRequest request) =>
-    invoked.AddOrUpdate(request.Headers["x-scenario"].ToString(), 1, (_, n) => n + 1);
-
-// Per-endpoint body limit. Set before endpoint execution, so it applies while the JSON body is bound.
+// Per-endpoint body limit and data rate. Set before the endpoint runs, so they apply while the body is bound.
 app.Use(async (context, next) =>
 {
     var path = context.Request.Path.Value;
@@ -32,22 +36,69 @@ app.Use(async (context, next) =>
             feature.MaxRequestBodySize = Limit;
         }
     }
+    else if (path is "/slow")
+    {
+        var feature = context.Features.Get<IHttpMinRequestBodyDataRateFeature>();
+        if (feature is not null)
+        {
+            feature.MinDataRate = slowRate;
+        }
+    }
     await next(context);
 });
 
-app.MapPost("/limited", (JsonElement payload, HttpRequest request) =>
+app.MapPost("/limited", (JsonElement payload, HttpRequest request, Trace trace) =>
 {
-    Record(request);
+    trace.Record(request);
     return Results.Json(new { keys = payload.EnumerateObject().Count() });
 });
 
-app.MapPost("/group/limited", (JsonElement payload, HttpRequest request) =>
+app.MapPost("/group/limited", (JsonElement payload, HttpRequest request, Trace trace) =>
 {
-    Record(request);
+    trace.Record(request);
     return Results.Json(new { keys = payload.EnumerateObject().Count() });
 });
 
-app.MapGet("/_trace/{scenario}", (string scenario) =>
-    Results.Json(new { invoked = invoked.TryGetValue(scenario, out var n) ? n : 0 }));
+// Routing slice: a route constraint, the wrong method, trailing slashes.
+app.MapGet("/items/{id:int}", (int id, HttpRequest request, Trace trace) =>
+{
+    trace.Record(request);
+    return Results.Json(new { id });
+});
+
+// Minimum body data rate slice.
+app.MapPost("/slow", (JsonElement payload, HttpRequest request, Trace trace) =>
+{
+    trace.Record(request);
+    return Results.Json(new { keys = payload.EnumerateObject().Count() });
+});
+
+app.MapControllers();
+
+app.MapGet("/_trace/{scenario}", (string scenario, Trace trace) => Results.Json(new { invoked = trace.Count(scenario) }));
 
 app.Run();
+
+/// <summary>Counts endpoint invocations per scenario (the x-scenario request header).</summary>
+public sealed class Trace
+{
+    private readonly ConcurrentDictionary<string, int> _invoked = new();
+
+    public void Record(HttpRequest request) =>
+        _invoked.AddOrUpdate(request.Headers["x-scenario"].ToString(), 1, (_, n) => n + 1);
+
+    public int Count(string scenario) => _invoked.TryGetValue(scenario, out var n) ? n : 0;
+}
+
+/// <summary>Validation slice: [ApiController] answers binding failures with ValidationProblemDetails (400).</summary>
+[ApiController]
+public sealed class SearchController(Trace trace) : ControllerBase
+{
+    // [BindRequired]: like a stoop parameter without a default, a missing value is an error, not 0.
+    [HttpGet("/search")]
+    public IActionResult Search([FromQuery, BindRequired] int limit)
+    {
+        trace.Record(Request);
+        return new JsonResult(new { limit });
+    }
+}

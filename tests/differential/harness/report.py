@@ -21,8 +21,12 @@ def versions(servers: list[Server]) -> str:
 
 def render(result: Result, servers: list[Server]) -> str:
     scenario = result.scenario
-    lines = [f"scenario {scenario.id} ({scenario.method} {scenario.path}, {len(scenario.body)} bytes, "
-             f"{'chunked ' + str(scenario.chunk) if scenario.chunk else 'Content-Length'})", versions(servers)]
+    if scenario.pace:
+        sending = f"Content-Length, {scenario.pace[0]} bytes every {scenario.pace[1]} s"
+    else:
+        sending = f"chunked {scenario.chunk}" if scenario.chunk else "Content-Length"
+    body = f", {len(scenario.body)} bytes, {sending}" if scenario.body else ""
+    lines = [f"scenario {scenario.id} ({scenario.method} {scenario.path}{body})", versions(servers)]
     for name, facts in result.facts.items():
         observation = result.observations[name]
         lines.append(f"  {name:13} {facts}")

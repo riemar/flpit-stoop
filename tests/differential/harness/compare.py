@@ -38,9 +38,10 @@ def _invoked(server: Server, scenario: Scenario) -> int:
 
 def run(scenario: Scenario, servers: list[Server]) -> Result:
     result = Result(scenario)
-    pieces = build_request(scenario.method, scenario.path, scenario.headers, scenario.body, scenario.chunk)
+    piece, every = scenario.pace or (None, None)
+    pieces = build_request(scenario.method, scenario.path, scenario.headers, scenario.body, scenario.chunk, piece)
     for server in servers:
-        observation = exchange(server.host, server.port, pieces)
+        observation = exchange(server.host, server.port, pieces, every=every)
         result.observations[server.name] = observation
         facts = {key: fact(observation, key) for key in scenario.observe if key != "invoked"}
         if "invoked" in scenario.observe:

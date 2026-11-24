@@ -1,0 +1,15 @@
+# Minimum body data rate slice: POST /slow requires 1000 B/s after a 2 s grace period on every server.
+# Compares behaviour at the same configured rate; stoop's different defaults are a documented deviation.
+
+[[scenario]]
+id = "bodyrate-fast-enough"
+request = { method = "POST", path = "/slow", json_size = 600 }
+observe = ["status", "header:content-type", "json:keys", "invoked"]
+expect = { status_class = "success" }
+
+[[scenario]]
+id = "bodyrate-trickle"
+# 600 declared bytes, sent 10 bytes every 0.5 s (20 B/s): far below the minimum once the grace period ends.
+request = { method = "POST", path = "/slow", json_size = 600, pace = { piece = 10, every = 0.5 } }
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "closed", "invoked"]
+expect = { status_class = "request_timeout" }
