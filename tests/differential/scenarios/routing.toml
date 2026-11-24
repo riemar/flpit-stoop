@@ -30,3 +30,10 @@ expect = { status_class = "method_not_allowed" }
 id = "routing-trailing-slash"
 request = { method = "GET", path = "/items/5/" }
 observe = ["status", "header:content-type", "json:id", "invoked"]
+
+[[scenario]]
+id = "routing-head-on-get-route"
+request = { method = "HEAD", path = "/items/5" }
+# RFC 9110 §9.1: all general-purpose servers MUST support GET and HEAD. stoop serves HEAD on every GET route.
+observe = ["status", "invoked"]
+expect = { status_class = "head_supported" }

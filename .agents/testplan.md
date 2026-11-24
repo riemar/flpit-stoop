@@ -253,6 +253,7 @@ Each mismatch gets exactly one class:
 | Client disconnect status | 499 (internal, never received) | none / logged | not observable by the client |
 | Uploads | held in memory, bounded by the body limit | large forms buffered to disk | observable only through memory use (`PLATFORM` until streaming uploads exist) |
 | Default-valued JSON fields | omitted (flpit.json default handling) | included | flpit.json default; configurable |
+| HEAD on GET routes | served, and listed in `Allow` (`GET, HEAD`) | `MapGet` doesn't serve HEAD: 405, `Allow: GET` | RFC 9110 §9.1: general-purpose servers MUST support GET and HEAD (`RFC_ORACLE`) |
 
 **Aligned with the gold standard (decided):**
 
@@ -263,6 +264,11 @@ Each mismatch gets exactly one class:
   413), as ASP.NET Core's problem details defaults; `about:blank` for codes RFC 9110 doesn't define (418, 429, 499).
   Found by the first differential slice against ASP.NET Core 10.0.15 (stoop sent `about:blank` everywhere).
   ASP.NET's `traceId` extension is not compared.
+
+**Where stoop follows the RFC more closely (reported, not failing):**
+
+- **408 without `Connection: close`:** for a too-slow request body, Kestrel answers 408 and closes the connection
+  without announcing it. stoop sends `Connection: close` (RFC 9110 §15.5.9 and RFC 9112 §9.6: SHOULD).
 
 ---
 

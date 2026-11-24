@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib.metadata
 import sys
 
-from .compare import Result
+from .compare import DEVIATIONS, Result
 from .servers import Server
 
 
@@ -36,4 +36,10 @@ def render(result: Result, servers: list[Server]) -> str:
             lines.append(f"  {'':13} {finding.level} {finding.rule}: {finding.message}")
     for kind, key, values in result.mismatches:
         lines.append(f"  {kind}: {key} {values}")
+        if kind == "DEVIATION":
+            reason = next(why for (prefix, name), why in DEVIATIONS.items()
+                          if scenario.id.startswith(prefix) and name == key)
+            lines.append(f"    documented: {reason}")
+        elif kind == "RFC_ORACLE":
+            lines.append("    the gold standard fails an RFC MUST that stoop meets: the RFC decides")
     return "\n".join(lines)

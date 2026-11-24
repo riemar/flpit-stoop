@@ -40,7 +40,7 @@ def build_request(method: str, path: str, headers: dict[str, str], body: bytes, 
 
 
 def exchange(host: str, port: int, pieces: list[bytes], timeout: float = 5.0,
-             every: float | None = None) -> Observation:
+             every: float | None = None, method: str = "GET") -> Observation:
     """Send the pieces (stopping quietly if the server answers or closes early), then read one response.
 
     With ``every``, the body pieces go out that many seconds apart (a slow client), and sending stops as soon as
@@ -58,7 +58,7 @@ def exchange(host: str, port: int, pieces: list[bytes], timeout: float = 5.0,
                 sock.sendall(piece)
             except (BrokenPipeError, ConnectionResetError):
                 break  # the server answered (and closed) before the whole body was sent: legitimate
-        reader = _Reader(sock, timeout)
+        reader = _Reader(sock, timeout, head=method == "HEAD")
         try:
             return reader.response()
         except (ConnectionResetError, TimeoutError, OSError) as error:
@@ -66,8 +66,9 @@ def exchange(host: str, port: int, pieces: list[bytes], timeout: float = 5.0,
 
 
 class _Reader:
-    def __init__(self, sock: socket.socket, timeout: float) -> None:
+    def __init__(self, sock: socket.socket, timeout: float, head: bool = False) -> None:
         self.sock = sock
+        self.head = head
         self.buffer = b""
         self.deadline = time.monotonic() + timeout
 
@@ -100,7 +101,10 @@ class _Reader:
             key = name.strip().lower()
             headers[key] = f"{headers[key]}, {value.strip()}" if key in headers else value.strip()
         framing_ok = True
-        if "chunked" in headers.get("transfer-encoding", "").lower():
+        if self.head or status in (204, 304) or 100 <= status < 200:
+            # RFC 9112 §6.3: no body, whatever Content-Length or Transfer-Encoding say.
+            body = b""
+        elif "chunked" in headers.get("transfer-encoding", "").lower():
             parts = []
             while True:
                 size = int(self.until(b"\r\n").split(b";")[0], 16)

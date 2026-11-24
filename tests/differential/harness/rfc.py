@@ -26,6 +26,9 @@ def check(scenario: Scenario, observation: Observation) -> list[Finding]:
     if expected == "content_too_large" and observation.status != 413:
         # RFC 9110 §15.5.14: 413 is the status for a request content larger than the server is willing to process.
         findings.append(Finding("RFC 9110 §15.5.14", "MUST", f"an over-limit body got {observation.status}"))
+    if expected == "head_supported" and not 200 <= observation.status < 300:
+        # RFC 9110 §9.1: all general-purpose servers MUST support the methods GET and HEAD.
+        findings.append(Finding("RFC 9110 §9.1", "MUST", f"HEAD on a GET resource got {observation.status}"))
     if expected == "not_found" and observation.status != 404:
         findings.append(Finding("RFC 9110 §15.5.5", "MUST", f"no matching resource got {observation.status}"))
     if expected == "bad_request" and observation.status != 400:

@@ -12,8 +12,12 @@ from .observe import Observation, build_request, exchange
 from .scenario import Scenario
 from .servers import Server
 
-#: Documented deviations from the gold standard: (scenario id prefix, fact) -> reason. Empty for this slice.
-DEVIATIONS: dict[tuple[str, str], str] = {}
+#: Documented deviations from the gold standard: (scenario id prefix, fact) -> reason (testplan §10).
+DEVIATIONS: dict[tuple[str, str], str] = {
+    ("routing-wrong-method", "header:allow"): (
+        "stoop serves HEAD on every GET route (RFC 9110 §9.1: general-purpose servers MUST support GET and HEAD) "
+        "and lists it in Allow; ASP.NET's MapGet doesn't serve HEAD (routing-head-on-get-route)."),
+}
 
 
 @dataclass
@@ -41,7 +45,7 @@ def run(scenario: Scenario, servers: list[Server]) -> Result:
     piece, every = scenario.pace or (None, None)
     pieces = build_request(scenario.method, scenario.path, scenario.headers, scenario.body, scenario.chunk, piece)
     for server in servers:
-        observation = exchange(server.host, server.port, pieces, every=every)
+        observation = exchange(server.host, server.port, pieces, every=every, method=scenario.method)
         result.observations[server.name] = observation
         facts = {key: fact(observation, key) for key in scenario.observe if key != "invoked"}
         if "invoked" in scenario.observe:
