@@ -25,6 +25,11 @@ from flpit.stoop import (
 )
 from flpit.stoop import http as stoop_http
 
+try:
+    from . import primitives
+except ImportError:  # run as a script: python stability/app.py
+    import primitives
+
 _lock = threading.Lock()
 counters = {
     "scopes_created": 0, "scopes_disposed": 0,
@@ -133,10 +138,13 @@ def build_app() -> Stoop:
         finally:
             bump("ws_closed")
 
+    primitives_snapshot = primitives.register(app)
+
     @app.get("/_stats")
     def stats() -> dict:
         with _lock:
             snapshot = dict(counters)
+        snapshot.update(primitives_snapshot())
         snapshot["threads"] = threading.active_count()
         snapshot["heartbeat_watches"] = len(stoop_http._HEARTBEAT._watches)
         return snapshot

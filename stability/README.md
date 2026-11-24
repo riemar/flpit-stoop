@@ -17,13 +17,25 @@ It starts `stability/app.py`, runs client processes that mix these scenarios:
 - slow handlers whose client disconnects;
 - route timeouts;
 - trickled request bodies, which the minimum body data rate must cut off;
-- WebSockets.
+- WebSockets;
+- flpit's coordination primitives (`stability/primitives.py`), including clients that disconnect mid-wait:
+  - `SemaphoreSlim`: contended async waits with a timeout and the request token, and blocking waits among them;
+  - `ManualResetEvent`: a blocking handler waits for an event a timer continuation sets;
+  - channels: a bounded channel with backpressure read by a background service, and request-reply over an
+    unbounded channel with a `TaskCompletionSource` per request;
+  - concurrent collections: dictionary, queue, stack and bag used from parallel tasks;
+  - `AsyncLocal`: flows into child tasks, child changes stay there, nothing leaks between requests;
+  - `when_all` / `when_any`: the losing branch is cancelled, a failing branch is observed;
+  - linked token sources on a token that lives as long as the app.
 
 It samples the server every few seconds. It exits with 1 if any check fails:
 
 - every response is the expected one;
 - every DI scope is disposed, every stream closed, every disconnect and timeout seen as a cancellation,
   every WebSocket closed, and no body read is left on the heartbeat;
+- after the idle period, the primitives are back to zero: the semaphore at its full count with no waiters
+  queued, the channels drained, every request-reply answered, the collections empty, no `AsyncLocal` mismatch,
+  every `when_any` loser cancelled, no registrations left on the long-lived token, and no live timers;
 - memory, threads and file descriptors plateau after warm-up;
 - the server shuts down cleanly.
 
@@ -50,10 +62,17 @@ Results go to `stability/results/<timestamp>/` (`samples.csv`, `summary.json`).
   delays about 1 stream in 1,400). Stream transports are now created on a small stoop thread that is
   woken when a stream ends.
 
+The primitive checks were tested by seeding faults: a semaphore holder that isn't released when cancelled (count
+ends at 0 of 2) and a linked token source that isn't disposed (151,327 registrations left on the long-lived token
+in 20 s) both fail their check. A linked source that is cancelled but not disposed doesn't leak: flpit drops its
+registrations on cancel.
+
 ## Runs
 
 | date | where | Python, flpit | length | requests | unexpected | memory (lows) | result |
 |---|---|---|---:|---:|---:|---|---|
+| 2026-11-24 | 2-vCPU sandbox, all 25 scenarios incl. primitives | 3.14t, 0.4.2.dev5 | 5 min | 676,630 | 0 | −3.4% | PASSED |
+| 2026-11-24 | 2-vCPU sandbox, all 25 scenarios incl. primitives | 3.13, 0.4.2.dev5 | 2 min | 277,333 | 0 | −1.0% | PASSED |
 | 2026-11-24 | 8 cores (server 0–3, clients 4–7) | 3.13, 0.4.2.dev5 | 60 min | 15,527,375 | 0 | flat at 64–65 MiB after 20 min (−0.2%) | PASSED |
 | 2026-11-24 | 8 cores (server 0–3, clients 4–7), Docker builds alongside for ~20 min | 3.14t, 0.4.2.dev5 | 60 min | 15,666,198 | 0 | 122 → 141 MiB, flat for the last 20 min (+3.7%) | PASSED |
 | 2026-11-24 | 2-vCPU sandbox, nothing else running | 3.14t, 0.4.2.dev5 | 30 min | 3,562,999 | 0 | flat at 113–120 MiB after 9 min (+2.7%) | PASSED |

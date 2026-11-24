@@ -43,6 +43,10 @@ SCENARIOS = [
     ("json", 20), ("params", 15), ("async", 15), ("echo", 10), ("invalid", 4), ("upload", 4),
     ("stream_full", 5), ("stream_abort", 4), ("slow_disconnect", 4), ("timeout", 3), ("trickle", 1),
     ("not_found", 3), ("fail", 2), ("websocket", 4),
+    # flpit coordination primitives (stability/primitives.py), including cancellations mid-wait.
+    ("sem_hold", 4), ("sem_disconnect", 2), ("sem_sync", 1), ("event", 1),
+    ("chan_produce", 3), ("chan_disconnect", 1), ("rpc", 3), ("rpc_disconnect", 1),
+    ("coll", 3), ("local", 3), ("combine", 3),
 ]
 
 UPLOAD_BODY, UPLOAD_TYPE = encode_multipart({"label": "soak"}, {"file": ("blob.bin", os.urandom(64 * 1024))},
@@ -139,6 +143,21 @@ async def run_scenario(name: str, conn: Conn, host: str, port: int) -> bool:
     if name == "timeout":
         status, _, _ = await conn.request("GET", "/timeout")
         return status == 504
+    if name == "sem_hold":
+        status, _, _ = await conn.request("GET", "/sem/hold?ms=5")
+        return status in (200, 503)  # 503: the wait timed out under contention, which is allowed
+    if name == "sem_sync":
+        status, _, _ = await conn.request("GET", "/sem/sync")
+        return status in (200, 503)
+    if name in ("event", "coll", "local", "combine"):
+        status, _, _ = await conn.request("GET", f"/{name}")
+        return status == 200
+    if name == "chan_produce":
+        status, _, _ = await conn.request("POST", "/chan/produce?n=4", b"")
+        return status == 200
+    if name == "rpc":
+        status, _, body = await conn.request("GET", "/chan/rpc")
+        return status == 200 and b'"reply"' in body
     if name == "websocket":
         from websockets.asyncio.client import connect
         async with connect(f"ws://{host}:{port}/ws", close_timeout=2) as ws:
@@ -163,6 +182,18 @@ async def run_scenario(name: str, conn: Conn, host: str, port: int) -> bool:
             await own.writer.drain()
             await asyncio.sleep(0.05)
             return True  # disconnect while the endpoint waits; the server must see a cancellation
+        if name in ("sem_disconnect", "chan_disconnect", "rpc_disconnect"):
+            # Disconnect while the request waits on the semaphore, on channel backpressure or on its reply.
+            request = {
+                "sem_disconnect": b"GET /sem/hold?ms=200 HTTP/1.1\r\nHost: s\r\n\r\n",
+                "chan_disconnect": b"POST /chan/produce?n=200 HTTP/1.1\r\nHost: s\r\nContent-Length: 0\r\n\r\n",
+                "rpc_disconnect": b"GET /chan/rpc?delay_ms=200 HTTP/1.1\r\nHost: s\r\n\r\n",
+            }[name]
+            await own.open()
+            own.writer.write(request)
+            await own.writer.drain()
+            await asyncio.sleep(0.03)
+            return True
         if name == "trickle":
             await own.open()
             # Promises 500 bytes, sends 10, then stalls: the body rate (1000 B/s after 1 s) must cut it off.
@@ -419,6 +450,26 @@ def main() -> int:
         "timeouts all cancelled": final["timeouts_started"] == final["timeouts_cancelled"],
         "websockets all closed": final["ws_opened"] == final["ws_closed"],
         "no body read left on the heartbeat": final["heartbeat_watches"] == 0,
+        # flpit coordination primitives (stability/primitives.py): state back to zero after the idle period.
+        "semaphore back to full count, no waiters": (
+            final["sem_count"] == 2 and final["sem_async_waiters"] == 0 and final["sem_sync_waiters"] == 0
+            and final["sem_entered"] == final["sem_released"]
+            and final["sem_sync_entered"] == final["sem_sync_released"]),
+        "events all signalled": final["event_timeouts"] == 0 and final["event_waits"] == final["event_signalled"],
+        "channel drained": final["chan_backlog"] == 0 and final["chan_written"] == final["chan_read"],
+        "request-reply all answered": (
+            final["rpc_backlog"] == 0 and final["rpc_sent"] == final["rpc_handled"]
+            == final["rpc_done"] + final["rpc_cancelled"]),
+        "concurrent collections empty": (
+            final["coll_table"] == final["coll_fifo"] == final["coll_lifo"] == final["coll_bag"] == 0
+            and final["coll_added"] == final["coll_removed"]),
+        "AsyncLocal flows and isolates": final["local_mismatches"] == 0,
+        "when_any losers cancelled, faults observed": (
+            final["combine_losers"] == final["combine_losers_cancelled"]
+            and final["combine_faults_seen"] == final["combine_runs"]),
+        "linked token registrations released": (
+            final["lifetime_registrations"] == 0 and final["linked_created"] == final["linked_disposed"]),
+        "no live timers after idle": final["live_timers"] == 0,
         f"memory plateaus (growth <= {args.max_memory_growth:.0%})":
             growth([s["rss_kb"] for s in load], min) <= args.max_memory_growth,
         "threads plateau (growth <= 25%)": growth([s["os_threads"] for s in load]) <= 0.25,
