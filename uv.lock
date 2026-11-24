@@ -384,14 +384,14 @@ wheels = [
 
 [[package]]
 name = "flpit"
-version = "0.4.2.dev7"
+version = "0.4.2.dev8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgspec", marker = "platform_python_implementation == 'CPython' and sys_platform != 'emscripten'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e1/84/32a12659428e4cea6fe1a2007d7c211fc7e512c3ddd66989fa6e350901f1/flpit-0.4.2.dev7.tar.gz", hash = "sha256:3adaa94b45fe103ff6d784da0fffb9e10752f7f1d606d4a2b9e8cd824f4e44a2", size = 127244, upload-time = "2026-11-24T21:14:56.422Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/72/53/964d84a231b99a92192682c199cb3937cd1d3f9713ef2d6c42926cd9a3e4/flpit-0.4.2.dev8.tar.gz", hash = "sha256:813f667850a4fa7febf01503afe374fd602b81bda3a2eb61b4ddf81b9a6e1feb", size = 134769, upload-time = "2026-11-24T22:46:16.673Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cd/ae/f6feb62f4b3d2a76eea71fe3985e825cb409e2ee9131cf3e9b5690235eb3/flpit-0.4.2.dev7-py3-none-any.whl", hash = "sha256:b4645b9e1b6fd4a8d7df334dc9c2c84263586c9e93e1a8ae923118f76f3e6f07", size = 137132, upload-time = "2026-11-24T21:14:55.009Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/60/edff49f91408b5fc451d1a446b42b32d2b491aa39002ffd012ee3cc9e118/flpit-0.4.2.dev8-py3-none-any.whl", hash = "sha256:072fdb2c7d68787cc68eb15f89f99d0baea028c3d86ae754af4dff765159c624", size = 145321, upload-time = "2026-11-24T22:46:14.711Z" },
 ]
 
 [[package]]
