@@ -332,7 +332,9 @@ one regression scenario
 
 Status (2026-11-24): done in `tests/differential/` (stoop's two hosts, RFC assertions, the probe and a regression
 scenario). Verified against ASP.NET Core 10.0.15 in Docker: all 4 scenarios agree. On the way it found one
-difference, the default problem `type`, now aligned (see §10).
+difference, the default problem `type`, now aligned (see §10). Then routing, validation and the body data rate
+(15 scenarios in all), verified the same day: 13 agree, `Allow` on a 405 is a documented deviation, and HEAD on a
+GET route is `RFC_ORACLE` (ASP.NET answers 405, RFC 9110 §9.1 requires HEAD).
 
 Then add the RFC assertions for that slice, then the DI oracle with one lifetime scenario. The FastAPI report
 comes last. Only after the gold-standard path runs end to end should the corpus grow.
