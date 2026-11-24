@@ -160,16 +160,13 @@ tests/differential/
 
 The servers are started once per test session. A scenario is:
 
-```yaml
-id: bodies/limit/chunked-one-over
-endpoint: POST /limited            # max body size 1024
-request:
-  headers: {transfer-encoding: chunked}
-  body: {repeat: "x", count: 1025, chunk: 300}
-client:
-  read_response: true
-observe: [status, header:content-type, header:connection, json:status]
-references: [rfc, aspnet]        # fastapi is added automatically as report-only
+```toml
+[[scenario]]
+id = "bodies-limit-chunked-one-over"
+request = { method = "POST", path = "/limited", json_size = 1025, chunk = 300 }  # limit 1024
+observe = ["status", "header:content-type", "json:status", "invoked"]
+expect = { status_class = "content_too_large" }   # RFC-level expectation, checked on every server
+references = ["rfc", "aspnet"]                     # fastapi is added automatically as report-only
 ```
 
 Client actions include `disconnect_after_ms`, `disconnect_after_bytes_sent` and `read_chunks`. The endpoint
