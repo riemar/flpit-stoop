@@ -49,3 +49,13 @@ Results go to `stability/results/<timestamp>/` (`samples.csv`, `summary.json`).
   idle flpit worker may not run for many seconds (flpit 0.4.2.dev3 bounds that to 0.5 s, which still
   delays about 1 stream in 1,400). Stream transports are now created on a small stoop thread that is
   woken when a stream ends.
+
+## Runs
+
+| date | where | Python, flpit | length | requests | unexpected | memory (lows) | result |
+|---|---|---|---:|---:|---:|---|---|
+| 2026-11-24 | 2-vCPU sandbox, nothing else running | 3.14t, 0.4.2.dev5 | 30 min | 3,562,999 | 0 | flat at 113–120 MiB after 9 min (+2.7%) | PASSED |
+| 2026-11-24 | same, with tests and benchmarks running alongside | 3.14t, 0.4.2.dev5 | 30 min | 3,543,635 | 0 | drifted 102 → 134 MiB (+13.4%) | memory check failed |
+
+The second run's drift didn't come back on a quiet machine, and the Python heap stayed at about 3–4 MB in a
+heap diff over the same load. Run soaks on an otherwise idle machine (or pinned cores) to judge memory.
