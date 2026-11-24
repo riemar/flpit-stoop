@@ -1,4 +1,4 @@
-"""flpit-stoop vs. standard FastAPI (fastapi[standard]: uvicorn + uvloop + httptools).
+"""flpit-stoop vs. standard FastAPI (fastapi[standard]: uvicorn + uvloop + httptools), and FastAPI on Granian.
 
     uv run --group bench python bench/compare_fastapi.py                 # auto-detects oha / wrk
     uv run --group bench python bench/compare_fastapi.py --server-cpus 0-3 --client-cpus 4-7
@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -142,8 +143,25 @@ def server_command(kind: str, port: int, args: argparse.Namespace) -> list[str]:
                 f"backlog=4096).serve_forever()")
         return [*_pin(args.server_cpus), py, "-c", code]
     workers = args.workers if kind.endswith("workers") else 1
+    if kind.startswith("FastAPI + granian"):
+        # Same server as flpit-stoop, standard ASGI interface (event loop: uvloop if installed).
+        return [*_pin(args.server_cpus), py, "-m", "granian", "--interface", "asgi", "--port", str(port),
+                "--workers", str(workers), "--log-level", "warning", "--no-access-log", "--backlog", "4096",
+                "apps:fastapi"]
     return [*_pin(args.server_cpus), py, "-m", "uvicorn", "apps:fastapi", "--port", str(port),
             "--workers", str(workers), "--log-level", "warning", "--no-access-log", "--backlog", "4096"]
+
+
+def stop(process: subprocess.Popen) -> None:
+    """Stop a server and its worker processes (Granian may wait for open connections on SIGTERM)."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(15)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(5)
+    except ProcessLookupError:
+        process.wait(5)
 
 
 def main() -> None:
@@ -159,6 +177,8 @@ def main() -> None:
     parser.add_argument("--runtime-threads", type=int, help="Granian I/O threads for flpit-stoop "
                                                             "(default: half the server CPUs, at least 1)")
     parser.add_argument("--endpoints", default=",".join(ENDPOINTS), help="comma-separated subset")
+    parser.add_argument("--servers", default="stoop,uvicorn,granian",
+                        help="comma-separated subset of stoop, uvicorn, granian (FastAPI on each)")
     parser.add_argument("--output", help="also write the raw results as JSON to this file")
     args = parser.parse_args()
 
@@ -178,16 +198,20 @@ def main() -> None:
     print(f"python {sys.version.split()[0]} (gil={'on' if gil else 'off'}), cpus={os.cpu_count()}, "
           f"server cpus={args.server_cpus or 'all'}, client cpus={args.client_cpus or 'all'}")
     print(f"flpit-stoop on granian {granian.__version__} (runtime threads {args.runtime_threads}) | "
-          f"fastapi {fastapi.__version__} on uvicorn {uvicorn.__version__} | load: {tool}, "
+          f"fastapi {fastapi.__version__} on uvicorn {uvicorn.__version__} or granian | load: {tool}, "
           f"{args.connections} connections, {args.duration}s x {args.rounds} rounds")
 
-    kinds = ["flpit-stoop", "FastAPI + uvicorn"]
-    if args.workers > 1:
-        kinds.append(f"FastAPI + uvicorn, {args.workers} workers")
+    servers = set(args.servers.split(","))
+    kinds = ["flpit-stoop"] if "stoop" in servers else []
+    for server in ("uvicorn", "granian"):
+        if server in servers:
+            kinds.append(f"FastAPI + {server}")
+            if args.workers > 1:
+                kinds.append(f"FastAPI + {server}, {args.workers} workers")
     results: dict[str, dict[str, Sample]] = {}
     for kind in kinds:
         port = free_port()
-        process = subprocess.Popen(server_command(kind, port, args), cwd=HERE,
+        process = subprocess.Popen(server_command(kind, port, args), cwd=HERE, start_new_session=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             wait(port)
@@ -203,17 +227,17 @@ def main() -> None:
                 results[kind][name] = Sample(median, chosen.p50_ms, chosen.p99_ms, sum(s.errors for s in samples))
                 print(f"  {kind:<32} {name:<10} {median:>12,.0f} req/s", flush=True)
         finally:
-            process.terminate()
-            process.wait(15)
+            stop(process)
 
     names = list(endpoints)
     print("\n| req/s | " + " | ".join(names) + " |")
     print("|---|" + "---:|" * len(names))
     for kind, row in results.items():
         print(f"| {kind} | " + " | ".join(f"{row[n].rps:,.0f}" for n in names) + " |")
-    base = results["FastAPI + uvicorn"]
-    print("| **flpit-stoop ÷ FastAPI (1 worker)** | " + " | ".join(
-        f"**{results['flpit-stoop'][n].rps / base[n].rps:.1f}×**" for n in names) + " |")
+    if "flpit-stoop" in results:
+        for kind in [k for k in results if k != "flpit-stoop"]:
+            print(f"| **flpit-stoop ÷ {kind}** | " + " | ".join(
+                f"**{results['flpit-stoop'][n].rps / results[kind][n].rps:.1f}×**" for n in names) + " |")
     if any(s.p99_ms is not None for row in results.values() for s in row.values()):
         print("\n| p50 / p99 latency (ms) | " + " | ".join(names) + " |")
         print("|---|" + "---:|" * len(names))

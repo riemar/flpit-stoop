@@ -39,6 +39,10 @@ The servers get 4 cores and `oha` gets the other 4. The script then compares:
 - **FastAPI + uvicorn:** one worker, the `fastapi run` default.
 - **FastAPI + uvicorn, 4 workers:** one process per server core. This is the usual way to use more than one core
   on the GIL build, and the fair comparison for flpit-stoop's multi-threaded single process.
+- **FastAPI + granian, 1 and 4 workers:** FastAPI on the same server as flpit-stoop, through Granian's standard
+  ASGI interface. This separates what the server contributes from what the framework and asyncio cost.
+
+`--servers stoop,uvicorn,granian` picks a subset, for example `--servers stoop,granian`.
 
 Each cell is the median of 3 runs of 10 s with 64 connections (`--rounds`, `--duration`, `--connections`). The
 script prints requests per second and p50/p99 latency as Markdown tables, warns about any non-200 responses, and
