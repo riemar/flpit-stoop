@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -384,14 +384,14 @@ wheels = [
 
 [[package]]
 name = "flpit"
-version = "0.4.2.dev5"
+version = "0.4.2.dev6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgspec", marker = "platform_python_implementation == 'CPython' and sys_platform != 'emscripten'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/aa/f7/f80fe301f09e8644827bcac9b1cc96c075473d6b17574bfc680f46d75134/flpit-0.4.2.dev5.tar.gz", hash = "sha256:adeac7814bcd4091b584c68ed0392a3aa47dfd2aa70d1689866a14dbbdc54984", size = 126569, upload-time = "2026-11-24T00:07:15.623Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/75/ad/2936e39c3ce973dda05340af85b23a21f59cee0203cbd2e46962ad0b1113/flpit-0.4.2.dev6.tar.gz", hash = "sha256:633423400333bad5edf3bab2b4b7929548b94aa3564ee5aa8a70eb155352901d", size = 127299, upload-time = "2026-11-24T21:04:31.218Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ab/af/a1e639c4e9a9c4afbd639b38d4a02e47b6efc86f0ec00095a4fc73f3ea82/flpit-0.4.2.dev5-py3-none-any.whl", hash = "sha256:952447c10010a49dfc3d7cb85d2bb9d700891c1f084aee0a44bd3fa26941c3b5", size = 136411, upload-time = "2026-11-24T00:07:14.034Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/f9/b5b5f3e4a4dae0006ebb964a7d9db85a324bdb17b9801a9a8b464e4cf560/flpit-0.4.2.dev6-py3-none-any.whl", hash = "sha256:2367e83a5cf926285ce8a273a30f72cfda9a28eff97ad616508b7be8a4227695", size = 137198, upload-time = "2026-11-24T21:04:29.686Z" },
 ]
 
 [[package]]
