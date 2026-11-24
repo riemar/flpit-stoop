@@ -54,8 +54,16 @@ Results go to `stability/results/<timestamp>/` (`samples.csv`, `summary.json`).
 
 | date | where | Python, flpit | length | requests | unexpected | memory (lows) | result |
 |---|---|---|---:|---:|---:|---|---|
+| 2026-11-24 | 8 cores (server 0–3, clients 4–7) | 3.13, 0.4.2.dev5 | 60 min | 15,527,375 | 0 | flat at 64–65 MiB after 20 min (−0.2%) | PASSED |
+| 2026-11-24 | 8 cores (server 0–3, clients 4–7), Docker builds alongside for ~20 min | 3.14t, 0.4.2.dev5 | 60 min | 15,666,198 | 0 | 122 → 141 MiB, flat for the last 20 min (+3.7%) | PASSED |
 | 2026-11-24 | 2-vCPU sandbox, nothing else running | 3.14t, 0.4.2.dev5 | 30 min | 3,562,999 | 0 | flat at 113–120 MiB after 9 min (+2.7%) | PASSED |
 | 2026-11-24 | same, with tests and benchmarks running alongside | 3.14t, 0.4.2.dev5 | 30 min | 3,543,635 | 0 | drifted 102 → 134 MiB (+13.4%) | memory check failed |
 
-The second run's drift didn't come back on a quiet machine, and the Python heap stayed at about 3–4 MB in a
+The sandbox run's drift didn't come back on a quiet machine, and the Python heap stayed at about 3–4 MB in a
 heap diff over the same load. Run soaks on an otherwise idle machine (or pinned cores) to judge memory.
+
+The same code and load on 3.13 uses less than half the memory with almost no swing (about 2 MiB between samples,
+against 30–50 MiB on 3.14t). The larger, spikier footprint is free-threaded CPython's memory management (per-thread
+mimalloc heaps, frees deferred until no thread can still read an object), not a leak. Soaking scenario groups
+separately on 3.14t (plain requests, streams, slow bodies and disconnects, WebSockets; 8 min each) showed no growth
+in any of them.
