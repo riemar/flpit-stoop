@@ -185,7 +185,8 @@ p99 latency was 2.5–4.9 ms for flpit-stoop and 10–45 ms for FastAPI. For rea
 * **flpit.json** handles dataclasses only, and by default leaves out fields that equal their default value (`JsonDefaultHandling.exclude`). Set `json_options=JsonSerializerOptions(default_handling=JsonDefaultHandling.include)` to include them.
 * **Granian's embedded RSGI server** (`--host-mode rsgi`) sends the server's WebSocket close frame late. A plain Granian RSGI app shows the same delay, and the direct host does not have it.
 * Endpoints whose annotations refer to classes defined *inside a function*, combined with `from __future__ import annotations`, cannot be resolved. This is the same limitation FastAPI has.
-* Sync endpoints run on pool workers. Long blocking calls make the pool inject threads, as in .NET. For heavy blocking work, prefer `async def` with awaitable I/O.
+* **No asyncio in handlers.** The direct host runs no asyncio event loop, so asyncio-based libraries (asyncpg, httpx's async client, redis.asyncio, aiohttp, ...) fail inside handlers with "no running event loop". Use sync handlers with sync libraries: they run on pool workers, in parallel on free-threaded Python. `async def` handlers can await flpit primitives (`Task.delay`, `TaskCompletionSource`, ...). A bridge is planned.
+* Sync endpoints run on pool workers. Long blocking calls make the pool inject threads, as in .NET.
 
 ## Development
 
