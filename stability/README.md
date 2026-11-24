@@ -35,9 +35,10 @@ Results go to `stability/results/<timestamp>/` (`samples.csv`, `summary.json`).
 
 ## What it found so far
 
-- **Aborted streams leaked about 1.4 MB each.** Granian's Rust objects keep the exceptions they raise.
-  Through the traceback, such an exception pinned our frames, which pinned the Rust object again: a
-  cycle the GC cannot see. Transport errors are now re-raised as fresh `TransportError`s.
+- **Aborted streams leaked about 1.4 MB each.** A failed Granian future keeps its exception without
+  reporting that reference to the cyclic GC. Through the traceback, the exception pinned our frames, which
+  pinned the future again: a cycle the GC cannot see. Transport errors are now re-raised as fresh
+  `TransportError`s.
 - **Done callbacks kept tasks alive.** Granian keeps a future's callbacks after they fire. The callback now
   lets go of its task once it has settled.
 - **Cancelled body reads waited for the cyclic GC.** The body-rate wait kept the failed task in a local, and

@@ -95,7 +95,8 @@ notice"), which is reviewed, not enforced.
 - raw performance (see `bench/`);
 - protocol details owned by Granian (HTTP/2 framing, TLS);
 - exact wording of error messages, except where stoop claims compatibility;
-- WebSocket close timing on Granian's embedded RSGI server (a known Granian behavior).
+- WebSocket close on the RSGI host (a Granian issue: the server's close frame isn't sent; see the
+  README's known issues).
 
 ---
 
