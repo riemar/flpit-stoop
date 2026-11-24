@@ -236,8 +236,8 @@ def proc_status(pid: int) -> dict[str, int]:
                 elif line.startswith("Threads:"):
                     values["os_threads"] = int(line.split()[1])
         values["fds"] = len(os.listdir(f"/proc/{pid}/fd"))
-    except FileNotFoundError:
-        pass
+    except (FileNotFoundError, PermissionError):
+        pass  # gone, or a zombie: the caller checks whether the server is still running
     return values
 
 
@@ -372,6 +372,11 @@ def main() -> int:
 
     while finished < clients:
         drain(next_sample)
+        if server.poll() is not None:
+            for process in processes:
+                process.terminate()
+            error = server.stderr.read().decode(errors="replace")[-4000:] if server.stderr else ""
+            sys.exit(f"server exited with code {server.returncode} after {time.time() - started:.0f}s\n{error}")
         if time.time() >= next_sample or finished >= clients:
             elapsed = time.time() - started
             row: dict[str, float] = {"t": round(elapsed, 1), **proc_status(server.pid)}
