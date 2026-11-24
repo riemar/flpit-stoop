@@ -325,7 +325,8 @@ one regression scenario
 ```
 
 Status (2026-11-24): done in `tests/differential/` (stoop's two hosts, RFC assertions, the probe and a regression
-scenario). The ASP.NET Core oracle app is written but has only run where `dotnet` is installed.
+scenario). Verified against ASP.NET Core 10.0.15 in Docker: all 4 scenarios agree. On the way it found one
+difference, the default problem `type`, now aligned (see §10).
 
 Then add the RFC assertions for that slice, then the DI oracle with one lifetime scenario. The FastAPI report
 comes last. Only after the gold-standard path runs end to end should the corpus grow.
