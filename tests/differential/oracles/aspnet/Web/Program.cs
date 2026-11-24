@@ -11,6 +11,11 @@ builder.Logging.ClearProviders();
 builder.Services.AddProblemDetails();  // stoop answers errors with RFC 9457 problem details too
 var app = builder.Build();
 
+// An API set up for problem details: exceptions and bodiless error responses (such as the 413 from body
+// binding) get a problem details body from IProblemDetailsService, as stoop's errors do.
+app.UseExceptionHandler();
+app.UseStatusCodePages();
+
 var invoked = new ConcurrentDictionary<string, int>();
 void Record(HttpRequest request) =>
     invoked.AddOrUpdate(request.Headers["x-scenario"].ToString(), 1, (_, n) => n + 1);

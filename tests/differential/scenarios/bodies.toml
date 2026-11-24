@@ -10,18 +10,18 @@ expect = { status_class = "success" }
 id = "bodies-limit-content-length-one-over"
 request = { method = "POST", path = "/limited", json_size = 1025 }
 # Execution probe: with a declared Content-Length over the limit, the endpoint must not run.
-observe = ["status", "header:content-type", "json:status", "invoked"]
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
 expect = { status_class = "content_too_large" }
 
 [[scenario]]
 id = "bodies-limit-chunked-one-over"
 request = { method = "POST", path = "/limited", json_size = 1025, chunk = 300 }
-observe = ["status", "header:content-type", "json:status", "invoked"]
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
 expect = { status_class = "content_too_large" }
 
 [[scenario]]
 id = "bodies-limit-group-content-length-one-over"
 request = { method = "POST", path = "/group/limited", json_size = 1025 }
-observe = ["status", "json:status", "invoked"]
+observe = ["status", "json:status", "json:type", "json:title", "invoked"]
 expect = { status_class = "content_too_large" }
 regression = "A router group's max_body_size was shadowed and ignored; the app default (30 MiB) applied instead."
