@@ -132,9 +132,9 @@ tests/differential/
     servers.py         # start/stop: stoop direct, stoop RSGI, ASP.NET oracle, FastAPI (report only)
     di_runner.py       # runs DI scenarios against flpit.stoop.di
     report.py          # mismatch report: scenario ID, seed, raw and normalized observations
-  scenarios/
-    routing.yaml  binding.yaml  bodies.yaml  forms.yaml  errors.yaml
-    cancellation.yaml  middleware.yaml  di.yaml  openapi.yaml
+  scenarios/           # TOML (read with the stdlib's tomllib, no extra dependency)
+    routing.toml  binding.toml  bodies.toml  forms.toml  errors.toml
+    cancellation.toml  middleware.toml  di.toml  openapi.toml
   generated/
     test_generated.py  # Hypothesis-driven scenarios (§7)
   regression/
@@ -321,6 +321,9 @@ one execution probe: the endpoint is not invoked for the Content-Length case
     +
 one regression scenario
 ```
+
+Status (2026-11-24): done in `tests/differential/` (stoop's two hosts, RFC assertions, the probe and a regression
+scenario). The ASP.NET Core oracle app is written but has only run where `dotnet` is installed.
 
 Then add the RFC assertions for that slice, then the DI oracle with one lifetime scenario. The FastAPI report
 comes last. Only after the gold-standard path runs end to end should the corpus grow.

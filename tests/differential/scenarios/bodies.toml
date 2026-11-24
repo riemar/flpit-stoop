@@ -1,0 +1,27 @@
+# Level 3 slice: the body size limit (testplan §13). POST /limited has a 1024-byte limit on every server.
+
+[[scenario]]
+id = "bodies-limit-at-limit"
+request = { method = "POST", path = "/limited", json_size = 1024 }
+observe = ["status", "header:content-type", "json:keys", "invoked"]
+expect = { status_class = "success" }
+
+[[scenario]]
+id = "bodies-limit-content-length-one-over"
+request = { method = "POST", path = "/limited", json_size = 1025 }
+# Execution probe: with a declared Content-Length over the limit, the endpoint must not run.
+observe = ["status", "header:content-type", "json:status", "invoked"]
+expect = { status_class = "content_too_large" }
+
+[[scenario]]
+id = "bodies-limit-chunked-one-over"
+request = { method = "POST", path = "/limited", json_size = 1025, chunk = 300 }
+observe = ["status", "header:content-type", "json:status", "invoked"]
+expect = { status_class = "content_too_large" }
+
+[[scenario]]
+id = "bodies-limit-group-content-length-one-over"
+request = { method = "POST", path = "/group/limited", json_size = 1025 }
+observe = ["status", "json:status", "invoked"]
+expect = { status_class = "content_too_large" }
+regression = "A router group's max_body_size was shadowed and ignored; the app default (30 MiB) applied instead."
