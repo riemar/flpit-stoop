@@ -309,7 +309,9 @@ def main() -> int:
     client_cpus = expand(args.client_cpus)
     clients = args.clients or (len(client_cpus) if client_cpus else 2)
     port = free_port()
-    command = [sys.executable, str(HERE / "app.py"), "--port", str(port), "--runtime-threads", str(args.runtime_threads)]
+    # -X faulthandler: a crash in native code (a segfault) still prints every thread's Python stack.
+    command = [sys.executable, "-X", "faulthandler", str(HERE / "app.py"), "--port", str(port),
+               "--runtime-threads", str(args.runtime_threads)]
     if args.server_cpus:
         command = ["taskset", "-c", args.server_cpus, *command]
     server = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
