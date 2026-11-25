@@ -41,6 +41,7 @@ bench = [
     "fastapi[standard]>=0.165.0",
 ]
 dev = [
+    "httpx>=0.28.1",
     "pytest>=9.2.0",
     "pytest-timeout>=2.4.0",
     "websockets>=17.4",

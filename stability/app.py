@@ -26,8 +26,9 @@ from flpit.stoop import (
 from flpit.stoop import http as stoop_http
 
 try:
-    from . import primitives
+    from . import fanout, primitives
 except ImportError:  # run as a script: python stability/app.py
+    import fanout
     import primitives
 
 _lock = threading.Lock()
@@ -62,7 +63,7 @@ class UnitOfWork:
         bump("scopes_disposed")
 
 
-def build_app() -> Stoop:
+def build_app(upstream: str | None = None) -> Stoop:
     services = ServiceCollection().add_scoped(UnitOfWork)
     # A tight body rate so trickling clients are cut off within about two seconds.
     app = Stoop(openapi_url=None, services=services, min_body_rate=MinDataRate(1000, grace_period=1.0))
@@ -139,12 +140,14 @@ def build_app() -> Stoop:
             bump("ws_closed")
 
     primitives_snapshot = primitives.register(app)
+    fanout_snapshot = fanout.register(app, upstream) if upstream else dict
 
     @app.get("/_stats")
     def stats() -> dict:
         with _lock:
             snapshot = dict(counters)
         snapshot.update(primitives_snapshot())
+        snapshot.update(fanout_snapshot())
         snapshot["threads"] = threading.active_count()
         snapshot["heartbeat_watches"] = len(stoop_http._HEARTBEAT._watches)
         return snapshot
@@ -179,11 +182,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--runtime-threads", type=int, default=2)
+    parser.add_argument("--upstream", help="base URL of stability/upstream.py, for the fan-out routes")
     args = parser.parse_args()
     # The deliberate failures would flood the log; the soak test counts responses instead.
     logging.getLogger("flpit.stoop").setLevel(logging.CRITICAL)
     from flpit.stoop.server import Server
-    Server(build_app(), port=args.port, runtime_threads=args.runtime_threads, backlog=4096).serve_forever()
+    Server(build_app(args.upstream), port=args.port, runtime_threads=args.runtime_threads, backlog=4096).serve_forever()
 
 
 if __name__ == "__main__":

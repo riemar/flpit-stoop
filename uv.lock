@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -408,6 +408,7 @@ bench = [
     { name = "fastapi", extra = ["standard"] },
 ]
 dev = [
+    { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-timeout" },
     { name = "websockets" },
@@ -422,6 +423,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 bench = [{ name = "fastapi", extras = ["standard"], specifier = ">=0.165.0" }]
 dev = [
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-timeout", specifier = ">=2.4.0" },
     { name = "websockets", specifier = ">=17.4" },

@@ -38,6 +38,8 @@ sys.path.insert(0, str(HERE.parent / "src"))
 
 from flpit.stoop.forms import encode_multipart  # noqa: E402
 
+POOL_SIZE = 128  # stability/fanout.py's connection limit
+
 # (scenario, weight). Weights favour ordinary traffic; the rest exercise the release paths.
 SCENARIOS = [
     ("json", 20), ("params", 15), ("async", 15), ("echo", 10), ("invalid", 4), ("upload", 4),
@@ -48,6 +50,13 @@ SCENARIOS = [
     ("chan_produce", 3), ("chan_disconnect", 1), ("rpc", 3), ("rpc_disconnect", 1),
     ("coll", 3), ("local", 3), ("combine", 3),
 ]
+# Fan-out over real sockets to stability/upstream.py: one shared sync httpx.Client, 4 calls per request. Run by
+# their own users (--fanout-users), not weighted into the mix: a fan-out takes about 500 ms where the rest
+# take milliseconds, so in the mix it would hold most users and its concurrency would depend on the weights.
+FANOUT_SCENARIOS = [
+    ("fanout", 6), ("fanout_async", 4), ("fanout_timeout", 1), ("fanout_drop", 1), ("fanout_disconnect", 1),
+]
+FANOUT = ("fanout", "fanout_async")
 
 UPLOAD_BODY, UPLOAD_TYPE = encode_multipart({"label": "soak"}, {"file": ("blob.bin", os.urandom(64 * 1024))},
                                             boundary="soakboundary")
@@ -110,6 +119,7 @@ class Conn:
 
 # -- scenarios ----------------------------------------------------------------------------------------------
 
+
 async def run_scenario(name: str, conn: Conn, host: str, port: int) -> bool:
     """Run one scenario; True if the outcome is what the server is supposed to do."""
     if name == "json":
@@ -158,6 +168,16 @@ async def run_scenario(name: str, conn: Conn, host: str, port: int) -> bool:
     if name == "rpc":
         status, _, body = await conn.request("GET", "/chan/rpc")
         return status == 200 and b'"reply"' in body
+    # 503 "httpcore-race": httpcore's known free-threading race (stability/fanout.py), counted by the server.
+    if name in FANOUT:
+        status, _, body = await conn.request("GET", f"/{name}")
+        return (status == 200 and b'"bytes"' in body) or b"httpcore-race" in body
+    if name == "fanout_timeout":
+        status, _, body = await conn.request("GET", f"/{random.choice(FANOUT)}?fault=timeout")
+        return status == 504 or b"httpcore-race" in body
+    if name == "fanout_drop":
+        status, _, body = await conn.request("GET", f"/{random.choice(FANOUT)}?fault=drop")
+        return status == 502 or b"httpcore-race" in body
     if name == "websocket":
         from websockets.asyncio.client import connect
         async with connect(f"ws://{host}:{port}/ws", close_timeout=2) as ws:
@@ -182,6 +202,13 @@ async def run_scenario(name: str, conn: Conn, host: str, port: int) -> bool:
             await own.writer.drain()
             await asyncio.sleep(0.05)
             return True  # disconnect while the endpoint waits; the server must see a cancellation
+        if name == "fanout_disconnect":
+            # Leave while the calls run: blocking calls cannot be stopped, they must still all finish.
+            await own.open()
+            own.writer.write(f"GET /{random.choice(FANOUT)} HTTP/1.1\r\nHost: s\r\n\r\n".encode())
+            await own.writer.drain()
+            await asyncio.sleep(0.03)
+            return True
         if name in ("sem_disconnect", "chan_disconnect", "rpc_disconnect"):
             # Disconnect while the request waits on the semaphore, on channel backpressure or on its reply.
             request = {
@@ -206,30 +233,34 @@ async def run_scenario(name: str, conn: Conn, host: str, port: int) -> bool:
 
 
 def client_process(index: int, host: str, port: int, users: int, stop_at: float, cpus: list[int] | None,
-                   queue: mp.Queue, report_every: float, only: list[str] | None = None) -> None:
+                   queue: mp.Queue, report_every: float, only: list[str] | None = None, fanout_users: int = 0) -> None:
     if cpus:
         os.sched_setaffinity(0, cpus)
     rng = random.Random(index)
-    selected = [(n, w) for n, w in SCENARIOS if not only or n in only]
-    names = [n for n, _ in selected]
-    weights = [w for _, w in selected]
+    mix = [(n, w) for n, w in SCENARIOS if not only or n in only]
+    fan = [(n, w) for n, w in FANOUT_SCENARIOS if not only or n in only]
 
     async def main() -> None:
         counts: Counter[str] = Counter()
         unexpected: Counter[str] = Counter()
         examples: dict[str, str] = {}
         latencies: list[float] = []
+        fan_latencies: list[float] = []
         last_report = time.monotonic()
 
         def report(final: bool = False) -> None:
             nonlocal last_report
-            queue.put(("progress", index, dict(counts), dict(unexpected), dict(examples), latencies[:], final))
+            queue.put(("progress", index, dict(counts), dict(unexpected), dict(examples), latencies[:],
+                       fan_latencies[:], final))
             counts.clear()
             unexpected.clear()
             latencies.clear()
+            fan_latencies.clear()
             last_report = time.monotonic()
 
-        async def user() -> None:
+        async def user(selected: list[tuple[str, int]]) -> None:
+            names = [n for n, _ in selected]
+            weights = [w for _, w in selected]
             conn = Conn(host, port)
             while time.time() < stop_at:
                 name = rng.choices(names, weights)[0]
@@ -242,6 +273,8 @@ def client_process(index: int, host: str, port: int, users: int, stop_at: float,
                     conn.close()
                 if name == "json":
                     latencies.append(time.perf_counter() - started)
+                elif name in FANOUT and ok:
+                    fan_latencies.append(time.perf_counter() - started)
                 counts[name] += 1
                 if not ok:
                     unexpected[name] += 1
@@ -249,7 +282,8 @@ def client_process(index: int, host: str, port: int, users: int, stop_at: float,
                     report()
             conn.close()
 
-        await asyncio.gather(*(user() for _ in range(users)))
+        await asyncio.gather(*(user(mix) for _ in range(users if mix else 0)),
+                             *(user(fan) for _ in range(fanout_users if fan else 0)))
         report(final=True)
 
     asyncio.run(main())
@@ -277,10 +311,33 @@ def server_stats(port: int) -> dict[str, int]:
         return json.loads(response.read())
 
 
+def upstream_stats(port: int) -> dict[str, int]:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stats", timeout=5) as response:
+        return json.loads(response.read())
+
+
+def wait_for_port(port: int, process: subprocess.Popen, name: str, also_kill: subprocess.Popen | None = None) -> None:
+    for _ in range(200):
+        try:
+            socket.create_connection(("127.0.0.1", port), 0.2).close()
+            return
+        except OSError:
+            time.sleep(0.05)
+    process.kill()
+    if also_kill is not None:
+        also_kill.kill()
+    sys.exit(f"{name} did not start: " + process.stderr.read().decode()[-2000:])
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def share(total: int, parts: int, index: int) -> int:
+    """``index``'s part of ``total`` split over ``parts`` as evenly as possible."""
+    return total // parts + (1 if index < total % parts else 0)
 
 
 def expand(cpus: str | None) -> list[int] | None:
@@ -304,6 +361,15 @@ def fd_climb(values: list[int]) -> float:
     return statistics.median(values[3 * q:]) - statistics.median(values[q:2 * q])
 
 
+def latency_drift(values: list[float]) -> float:
+    """Median of the last quarter over the median of the second quarter (1.0 = no drift)."""
+    if len(values) < 8:
+        return 1.0
+    quarter = len(values) // 4
+    early = statistics.median(values[quarter:2 * quarter])
+    return statistics.median(values[-quarter:]) / early if early else 1.0
+
+
 def growth(values: list[float], pick=statistics.median) -> float:
     """Relative change from the second quarter to the last quarter of a series (warm-up excluded)."""
     n = len(values)
@@ -322,6 +388,8 @@ def main() -> int:
     parser.add_argument("--idle", type=float, default=15.0, help="seconds to wait after the load before final checks")
     parser.add_argument("--clients", type=int, help="client processes (default: client CPUs, or 2)")
     parser.add_argument("--users", type=int, default=32, help="concurrent virtual users per client process")
+    parser.add_argument("--fanout-users", type=int, default=10,
+                        help="users that only run the fan-out scenarios, in all (default 10: 40 calls at a time, like 10 pipeline threads x 4)")
     parser.add_argument("--server-cpus", help="pin the server, e.g. 0-3 (needs taskset)")
     parser.add_argument("--client-cpus", help="pin the clients, e.g. 4-7")
     parser.add_argument("--runtime-threads", type=int, default=2)
@@ -339,22 +407,20 @@ def main() -> int:
 
     client_cpus = expand(args.client_cpus)
     clients = args.clients or (len(client_cpus) if client_cpus else 2)
+    upstream_port = free_port()
+    upstream_command = [sys.executable, str(HERE / "upstream.py"), "--port", str(upstream_port)]
+    if args.client_cpus:
+        upstream_command = ["taskset", "-c", args.client_cpus, *upstream_command]
+    upstream = subprocess.Popen(upstream_command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    wait_for_port(upstream_port, upstream, "upstream")
     port = free_port()
     # -X faulthandler: a crash in native code (a segfault) still prints every thread's Python stack.
     command = [sys.executable, "-X", "faulthandler", str(HERE / "app.py"), "--port", str(port),
-               "--runtime-threads", str(args.runtime_threads)]
+               "--runtime-threads", str(args.runtime_threads), "--upstream", f"http://127.0.0.1:{upstream_port}"]
     if args.server_cpus:
         command = ["taskset", "-c", args.server_cpus, *command]
     server = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    for _ in range(200):
-        try:
-            socket.create_connection(("127.0.0.1", port), 0.2).close()
-            break
-        except OSError:
-            time.sleep(0.05)
-    else:
-        server.kill()
-        sys.exit("server did not start: " + server.stderr.read().decode()[-2000:])
+    wait_for_port(port, server, "server", also_kill=upstream)
 
     out = Path(args.output_dir) / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
@@ -369,7 +435,8 @@ def main() -> int:
         mp.Process(target=client_process, args=(i, "127.0.0.1", port, args.users, stop_at,
                                                 [client_cpus[i % len(client_cpus)]] if client_cpus else None,
                                                 queue, args.interval,
-                                                args.scenarios.split(",") if args.scenarios else None))
+                                                args.scenarios.split(",") if args.scenarios else None,
+                                                share(args.fanout_users, clients, i)))
         for i in range(clients)
     ]
     for process in processes:
@@ -383,6 +450,7 @@ def main() -> int:
     started = time.time()
     next_sample = started + args.interval
     interval_latencies: list[float] = []
+    interval_fan_latencies: list[float] = []
     interval_requests = 0
 
     def drain(block_until: float) -> None:
@@ -392,7 +460,7 @@ def main() -> int:
             if timeout <= 0:
                 return
             try:
-                kind, _index, counts, bad, ex, lat, final = queue.get(timeout=timeout)
+                kind, _index, counts, bad, ex, lat, fan_lat, final = queue.get(timeout=timeout)
             except Exception:  # queue.Empty
                 return
             totals.update(counts)
@@ -400,6 +468,7 @@ def main() -> int:
             for key, value in ex.items():
                 examples.setdefault(key, value)
             interval_latencies.extend(lat)
+            interval_fan_latencies.extend(fan_lat)
             interval_requests += sum(counts.values())
             finished += final
 
@@ -423,10 +492,20 @@ def main() -> int:
                 row["json_p50_ms"] = round(ordered[len(ordered) // 2] * 1000, 2)
                 row["json_p99_ms"] = round(ordered[int(len(ordered) * 0.99) - 1] * 1000, 2)
             interval_latencies.clear()
+            if interval_fan_latencies:
+                ordered = sorted(interval_fan_latencies)
+                row["fan_p50_ms"] = round(ordered[len(ordered) // 2] * 1000, 1)
+                row["fan_p99_ms"] = round(ordered[max(int(len(ordered) * 0.99) - 1, 0)] * 1000, 1)
+            interval_fan_latencies.clear()
+            try:
+                row.update({f"up_{k}": v for k, v in upstream_stats(upstream_port).items()})
+            except OSError:
+                pass
             interval_requests = 0
             samples.append(row)
             print(f"  t={row['t']:>7.0f}s rss={row.get('rss_kb', 0) / 1024:7.1f} MiB threads={row.get('threads', '?'):>3} "
                   f"fds={row.get('fds', '?'):>4} rps={row['rps']:>8.0f} json p99={row.get('json_p99_ms', '-')} ms "
+                  f"fan-out p99={row.get('fan_p99_ms', '-')} ms upstream conns={row.get('up_accepted', '-')} "
                   f"unexpected={sum(unexpected.values())}", flush=True)
             next_sample += args.interval
     for process in processes:
@@ -435,11 +514,14 @@ def main() -> int:
     # Let in-flight work finish, then take the final measurements.
     time.sleep(args.idle)
     final = {**proc_status(server.pid), **server_stats(port)}
+    up = upstream_stats(upstream_port)
     server.send_signal(signal.SIGINT)
     try:
         server.wait(20)
     except subprocess.TimeoutExpired:
         server.kill()
+    upstream.terminate()
+    upstream.wait(5)
 
     load = [s for s in samples if "rss_kb" in s]
     checks = {
@@ -478,6 +560,14 @@ def main() -> int:
         f"file descriptors plateau (+<= {FD_SLACK} under load)": fd_climb([s["fds"] for s in load]) <= FD_SLACK,
         "file descriptors settle after idle": final.get("fds", 0) <= max(s["fds"] for s in load),
         "server exited cleanly": server.returncode == 0,
+        # Fan-out over real sockets (stability/fanout.py, stability/upstream.py).
+        "upstream calls all finished": final["fan_calls_started"] == final["fan_calls_finished"],
+        "upstream calls fail only as provoked": final["fan_pool_timeouts"] == 0 and final["fan_other_errors"] == 0,
+        # The pool keeps its connections: new ones only replace those a timeout or a drop closed.
+        f"upstream connections reused (<= pool {POOL_SIZE} + timeouts + drops)":
+            up["accepted"] <= POOL_SIZE + final["fan_timeouts"] + final["fan_drops"],
+        "fan-out latency does not drift (p99 last quarter <= 1.25 x second quarter)":
+            latency_drift([s["fan_p99_ms"] for s in samples if "fan_p99_ms" in s]) <= 1.25,
     }
 
     with open(out / "samples.csv", "w", newline="") as handle:
@@ -488,6 +578,7 @@ def main() -> int:
     summary = {
         "python": sys.version, "gil": gil, "args": vars(args), "requests": dict(totals),
         "unexpected": dict(unexpected), "unexpected_examples": examples, "baseline": baseline, "final": final,
+        "upstream": up,
         "memory_growth": growth([s["rss_kb"] for s in load], min), "thread_growth": growth([s["os_threads"] for s in load]),
         "checks": checks, "passed": all(checks.values()),
     }
@@ -501,6 +592,14 @@ def main() -> int:
     print(f"memory: {baseline.get('rss_kb', 0) / 1024:.1f} MiB at start, {final.get('rss_kb', 0) / 1024:.1f} MiB at end "
           f"(growth over the run {summary['memory_growth']:+.1%}); threads {baseline.get('os_threads')} -> "
           f"{final.get('os_threads')}; fds {baseline.get('fds')} -> {final.get('fds')}")
+    peak_threads = max((s.get("os_threads", 0) for s in load), default=0)
+    print(f"fan-out: {final['fan_calls_started']:,} upstream calls, {final['fan_calls_ok']:,} ok, "
+          f"{final['fan_timeouts']:,} timeouts, {final['fan_drops']:,} drops, {final['fan_httpcore_race']:,} hit "
+          f"httpcore's free-threading race; upstream connections opened "
+          f"{up['accepted']:,} for {up['requests']:,} requests; threads peak {peak_threads}, after idle "
+          f"{final.get('os_threads')}")
+    if final.get("fan_other_examples"):
+        print(f"  unprovoked upstream failures, e.g.: {final['fan_other_examples']}")
     for name, ok in checks.items():
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}")
     print(f"\n{'PASSED' if summary['passed'] else 'FAILED'}  (details in {out})")

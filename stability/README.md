@@ -27,6 +27,12 @@ It starts `stability/app.py`, runs client processes that mix these scenarios:
   - `AsyncLocal`: flows into child tasks, child changes stay there, nothing leaks between requests;
   - `when_all` / `when_any`: the losing branch is cancelled, a failing branch is observed;
   - linked token sources on a token that lives as long as the app.
+- fan-out over real sockets (`stability/fanout.py`), the pattern of a pipeline step that calls a few HTTP
+  services per item: a sync and an async handler each start 4 calls with `Task.run` through one shared
+  sync `httpx.Client` and wait with `Task.when_all`. Each call waits 20–500 ms in `stability/upstream.py`,
+  a small keep-alive HTTP server the soak test starts as its own process. Faults: a call that outlasts the
+  client's read timeout (504), a connection the upstream drops mid-response (502), a client that leaves
+  while its calls run. Nothing is mocked.
 
 It samples the server every few seconds. It exits with 1 if any check fails:
 
@@ -37,6 +43,9 @@ It samples the server every few seconds. It exits with 1 if any check fails:
   queued, the channels drained, every request-reply answered, the collections empty, no `AsyncLocal` mismatch,
   every `when_any` loser cancelled, no registrations left on the long-lived token, and no live timers;
 - memory, threads and file descriptors plateau after warm-up;
+- every upstream call finishes (a client that leaves cannot stop blocking calls, but none may be lost), calls
+  fail only where a fault was provoked, the connection pool is reused (new connections only replace those a
+  timeout or a drop closed), and the fan-out p99 does not drift;
 - the server shuts down cleanly.
 
 Memory compares the lowest sample of the second quarter with the lowest of the last quarter: the peaks
@@ -46,6 +55,30 @@ Granian leaves a bounded handful of WebSocket sockets in CLOSE_WAIT (plain RSGI 
 Results go to `stability/results/<timestamp>/` (`samples.csv`, `summary.json`).
 
 ## What it found so far
+
+- **httpx's sync connection pool collapses above about 64 concurrent calls.** This happens without flpit or
+  stoop: plain threads sharing one `httpx.Client` against `stability/upstream.py`, on 3.13 and 3.14t alike.
+
+  | threads | calls/s | p99 latency added | new connections |
+  |---:|---:|---:|---:|
+  | 40 | 154 | 4 ms | 41 |
+  | 64 | 249 | 11 ms | 65 |
+  | 96 | 214 | 5.2 s | 178 |
+  | 128 | 108–117 | 5.4 s | 347–353 |
+  | 256 | 48–53 | 15–22 s | 506–676 |
+
+  The same 256 threads with one raw keep-alive socket each manage 983 calls/s with under 2 ms added. The
+  slow requests wait inside httpcore before they are sent, and a bigger pool does not help. httpcore assigns
+  queued requests to connections in O(n²). So the soak test runs fan-out on its own users (`--fanout-users`,
+  default 10: 40 calls at a time, the size of a real pipeline step), where the added latency is about 3 ms.
+- **httpcore 1.0.9 has a free-threading race.** `HTTP11Connection.has_expired` reads `_expire_at` twice, and
+  another thread can reset it to `None` in between: `TypeError: '>' not supported between instances of 'float'
+  and 'NoneType'`, about once per 5,000–50,000 calls on 3.14t. It reproduces with plain threads, and not with
+  the GIL in the same time. The soak test counts it apart (503 `httpcore-race`), so it does not hide other
+  failures.
+- **httpx2 (Pydantic's fork, 2.16.2) fixes both.** It reads `_expire_at` once, and its pool scales: 493
+  calls/s at 128 threads and 835 at 256 (p99 +6 ms and +110 ms), one connection per thread, and no race in
+  144,026 calls.
 
 - **Aborted streams leaked about 1.4 MB each.** A failed Granian future keeps its exception without
   reporting that reference to the cyclic GC. Through the traceback, the exception pinned our frames, which
