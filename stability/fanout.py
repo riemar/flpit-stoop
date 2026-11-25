@@ -15,6 +15,7 @@ import threading
 from collections.abc import Callable
 
 import httpx
+from flpit.task import AggregateError
 
 from flpit.stoop import JSONResponse, Stoop, Task
 
@@ -97,18 +98,21 @@ def register(app: Stoop, upstream: str) -> Callable[[], dict[str, int]]:
 
     def paths(fault: str) -> list[str]:
         result = [f"/work?ms={random.randint(20, 500)}" for _ in range(CALLS_PER_REQUEST)]
-        if fault == "timeout":
+        if fault in ("timeout", "both"):
             result[0] = f"/work?ms={int(READ_TIMEOUT * 1000) + 500}"
-        elif fault == "drop":
-            result[0] = f"/drop?ms={random.randint(20, 200)}"
+        if fault in ("drop", "both"):
+            result[1] = f"/drop?ms={random.randint(20, 200)}"
         return result
 
     def failed(error: Exception) -> JSONResponse:
-        # .result() and await raise the first failure itself (.wait() would raise AggregateError with all).
-        # Either way when_all has waited for every call, so none is left running.
-        if isinstance(error, HttpcoreRace):
+        # when_all has waited for every call either way, so none is left running. flpit up to 0.4.2.dev10
+        # raises an AggregateError from result()/await when several calls failed and the failure itself when
+        # one did; later versions raise the first failure (exception() holds all). Handle both.
+        failures = error.exceptions if isinstance(error, AggregateError) else (error,)
+        if any(isinstance(failure, HttpcoreRace) for failure in failures):
             return JSONResponse({"failed": "httpcore-race"}, status_code=503)
-        return JSONResponse({"failed": type(error).__name__}, status_code=504 if isinstance(error, httpx.TimeoutException) else 502)
+        status = 504 if any(isinstance(failure, httpx.TimeoutException) for failure in failures) else 502
+        return JSONResponse({"failed": [type(failure).__name__ for failure in failures]}, status_code=status)
 
     @app.get("/fanout")
     def fanout(fault: str = "none"):
@@ -116,7 +120,7 @@ def register(app: Stoop, upstream: str) -> Callable[[], dict[str, int]]:
         calls = [Task.run(call, path) for path in paths(fault)]
         try:
             sizes = Task.when_all(*calls).result()
-        except (httpx.HTTPError, HttpcoreRace) as error:
+        except (httpx.HTTPError, HttpcoreRace, AggregateError) as error:
             return failed(error)
         return {"bytes": sum(sizes)}
 
@@ -126,7 +130,7 @@ def register(app: Stoop, upstream: str) -> Callable[[], dict[str, int]]:
         calls = [Task.run(call, path) for path in paths(fault)]
         try:
             sizes = await Task.when_all(*calls)
-        except (httpx.HTTPError, HttpcoreRace) as error:
+        except (httpx.HTTPError, HttpcoreRace, AggregateError) as error:
             return failed(error)
         return {"bytes": sum(sizes)}
 

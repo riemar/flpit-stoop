@@ -31,8 +31,9 @@ It starts `stability/app.py`, runs client processes that mix these scenarios:
   services per item: a sync and an async handler each start 4 calls with `Task.run` through one shared
   sync `httpx.Client` and wait with `Task.when_all`. Each call waits 20–500 ms in `stability/upstream.py`,
   a small keep-alive HTTP server the soak test starts as its own process. Faults: a call that outlasts the
-  client's read timeout (504), a connection the upstream drops mid-response (502), a client that leaves
-  while its calls run. Nothing is mocked.
+  client's read timeout (504), a connection the upstream drops mid-response (502), both in one request
+  (504: the handler must cope with more than one failure), a client that leaves while its calls run. Nothing
+  is mocked.
 
 It samples the server every few seconds. It exits with 1 if any check fails:
 
@@ -49,7 +50,12 @@ It samples the server every few seconds. It exits with 1 if any check fails:
 - the server shuts down cleanly.
 
 Memory compares the lowest sample of the second quarter with the lowest of the last quarter: the peaks
-are allocator sawtooth, the floor is what stays allocated. File descriptors are judged by trend, because
+are allocator sawtooth, the floor is what stays allocated. When the run's highest thread count comes later
+than the start of the second quarter, the floor is taken from that sample on instead. The first time the pool
+reaches a new number of workers, the free-threaded allocator keeps memory for them after they exit and reuses
+it for the next burst (ten bursts of 100 workers on 3.14t: +23 MiB after the first, flat after the other nine),
+so a late new maximum lifts the floor once without leaking. A leak still grows after the peak. Two minutes are
+too short for this judgement, so the weekly CI run lasts 600 s. File descriptors are judged by trend, because
 Granian leaves a bounded handful of WebSocket sockets in CLOSE_WAIT (plain RSGI apps too).
 
 Results go to `stability/results/<timestamp>/` (`samples.csv`, `summary.json`).

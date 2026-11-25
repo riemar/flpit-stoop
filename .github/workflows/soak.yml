@@ -33,7 +33,8 @@ jobs:
         run: uv sync --frozen
 
       - name: Soak
-        run: uv run python stability/soak.py --duration "${{ inputs.duration || '120' }}"
+        # 600 s also on the weekly schedule: two minutes are too short to judge a 5% memory plateau.
+        run: uv run python stability/soak.py --duration "${{ inputs.duration || '600' }}"
 
       - name: Keep the samples
         if: always()

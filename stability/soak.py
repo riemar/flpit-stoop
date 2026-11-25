@@ -54,7 +54,8 @@ SCENARIOS = [
 # their own users (--fanout-users), not weighted into the mix: a fan-out takes about 500 ms where the rest
 # take milliseconds, so in the mix it would hold most users and its concurrency would depend on the weights.
 FANOUT_SCENARIOS = [
-    ("fanout", 6), ("fanout_async", 4), ("fanout_timeout", 1), ("fanout_drop", 1), ("fanout_disconnect", 1),
+    ("fanout", 6), ("fanout_async", 4), ("fanout_timeout", 1), ("fanout_drop", 1), ("fanout_both", 1),
+    ("fanout_disconnect", 1),
 ]
 FANOUT = ("fanout", "fanout_async")
 
@@ -178,6 +179,10 @@ async def run_scenario(name: str, conn: Conn, host: str, port: int) -> bool:
     if name == "fanout_drop":
         status, _, body = await conn.request("GET", f"/{random.choice(FANOUT)}?fault=drop")
         return status == 502 or b"httpcore-race" in body
+    if name == "fanout_both":
+        # Two calls of one request fail (a timeout and a drop): the handler must still answer, with 504.
+        status, _, body = await conn.request("GET", f"/{random.choice(FANOUT)}?fault=both")
+        return status == 504 or b"httpcore-race" in body
     if name == "websocket":
         from websockets.asyncio.client import connect
         async with connect(f"ws://{host}:{port}/ws", close_timeout=2) as ws:
@@ -370,6 +375,31 @@ def latency_drift(values: list[float]) -> float:
     return statistics.median(values[-quarter:]) / early if early else 1.0
 
 
+def memory_growth(samples: list[dict[str, float]]) -> tuple[float, str]:
+    """Growth of the memory floor, judged from the thread high-water mark on.
+
+    The first time the pool reaches a new number of threads, the free-threaded allocator keeps memory for
+    them after they exit, and reuses it for the next burst (ten bursts of 100 workers: +23 MiB after the
+    first, flat after the other nine). So a new thread maximum late in a run lifts the floor once without
+    leaking. When the run's highest thread count comes after the second quarter starts, the baseline is the
+    memory floor from that sample on; a leak still grows after it. A peak in the last quarter leaves too little
+    to judge, and the run is judged as usual.
+    """
+    values = [s["rss_kb"] for s in samples]
+    n = len(values)
+    if n < 8:
+        return 0.0, ""
+    threads = [s.get("os_threads", 0) for s in samples]
+    peak = threads.index(max(threads))
+    late = min(values[3 * n // 4:])
+    if n // 4 < peak < 3 * n // 4:
+        early = min(values[peak:3 * n // 4])
+        return ((late - early) / early if early else 0.0), f", from the thread peak at sample {peak + 1}"
+    early = min(values[n // 4: n // 2])
+    note = ", thread peak in the last quarter" if peak >= 3 * n // 4 else ""
+    return ((late - early) / early if early else 0.0), note
+
+
 def growth(values: list[float], pick=statistics.median) -> float:
     """Relative change from the second quarter to the last quarter of a series (warm-up excluded)."""
     n = len(values)
@@ -524,6 +554,7 @@ def main() -> int:
     upstream.wait(5)
 
     load = [s for s in samples if "rss_kb" in s]
+    mem_growth, mem_note = memory_growth(load)
     checks = {
         "no unexpected responses": sum(unexpected.values()) == 0,
         "DI scopes all disposed": final["scopes_created"] == final["scopes_disposed"],
@@ -552,8 +583,7 @@ def main() -> int:
         "linked token registrations released": (
             final["lifetime_registrations"] == 0 and final["linked_created"] == final["linked_disposed"]),
         "no live timers after idle": final["live_timers"] == 0,
-        f"memory plateaus (growth <= {args.max_memory_growth:.0%})":
-            growth([s["rss_kb"] for s in load], min) <= args.max_memory_growth,
+        f"memory plateaus (growth <= {args.max_memory_growth:.0%}{mem_note})": mem_growth <= args.max_memory_growth,
         "threads plateau (growth <= 25%)": growth([s["os_threads"] for s in load]) <= 0.25,
         # Granian leaves a bounded handful of websocket sockets in CLOSE_WAIT (plain RSGI apps too), so fds
         # are judged by trend: no steady climb under load, and none left above the load-time peak after idle.
@@ -579,7 +609,7 @@ def main() -> int:
         "python": sys.version, "gil": gil, "args": vars(args), "requests": dict(totals),
         "unexpected": dict(unexpected), "unexpected_examples": examples, "baseline": baseline, "final": final,
         "upstream": up,
-        "memory_growth": growth([s["rss_kb"] for s in load], min), "thread_growth": growth([s["os_threads"] for s in load]),
+        "memory_growth": mem_growth, "thread_growth": growth([s["os_threads"] for s in load]),
         "checks": checks, "passed": all(checks.values()),
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
