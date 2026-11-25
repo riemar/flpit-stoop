@@ -16,6 +16,7 @@ import datetime
 import decimal
 import enum
 import inspect
+import threading
 import types
 import typing
 import uuid
@@ -33,6 +34,26 @@ from flpit.json import (
 __all__ = ["JsonCodec", "JsonSerializerOptions", "DecodeError"]
 
 inspect_empty: Any = inspect.Parameter.empty
+
+_type_info_lock = threading.Lock()
+
+
+def warm_type_info(annotation: Any) -> None:
+    """Let msgspec build its information for ``annotation`` (and every type in it) on this thread only.
+
+    msgspec 0.22 builds that information for a dataclass, TypedDict or NamedTuple on first use and caches it
+    on the type. On free-threaded Python, threads that decode such a type for the first time at once can
+    crash the interpreter (a segmentation fault in ``msgspec._core``): one thread uses the information
+    while another is still building it. Once it is built, concurrent use is safe. So stoop builds it once,
+    under a lock, when a route or a decoder is set up: before the first request needs it.
+    """
+    if annotation is inspect_empty or annotation is Any:
+        return
+    with _type_info_lock:
+        try:
+            msgspec.json.Decoder(annotation)
+        except (TypeError, ValueError):
+            pass  # not a type msgspec decodes itself (custom types go through hooks)
 
 
 class DecodeError(ValueError):
@@ -122,6 +143,7 @@ class JsonCodec:
 
     def decoder_for(self, annotation: Any) -> Callable[[bytes], Any]:
         options = self.options
+        warm_type_info(annotation)
         if _is_dataclass_type(annotation) or _dataclass_list_item(annotation) is not None:
             def decode_dataclass(data: bytes, _t: Any = annotation) -> Any:
                 try:

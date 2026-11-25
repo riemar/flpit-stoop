@@ -32,7 +32,7 @@ from flpit.task import CancellationToken
 from .di import FromKeyedServices, ServiceProvider, ServiceScope
 from .forms import UploadFile
 from .http import HTTPException, ProblemDetails, Request
-from .json import DecodeError, JsonCodec, is_scalar
+from .json import DecodeError, JsonCodec, is_scalar, warm_type_info
 from .params import Param, Required
 
 __all__ = ["EndpointPlan", "compile_endpoint", "RequestValidationError", "Binder"]
@@ -145,6 +145,7 @@ def _converter(annotation: Any) -> Callable[[Any], Any] | None:
         return to_bool
     if annotation is int:
         return int
+    warm_type_info(annotation)  # before concurrent first use (see warm_type_info)
     return lambda value: msgspec.convert(value, annotation, strict=False)
 
 
