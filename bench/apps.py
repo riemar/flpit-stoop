@@ -22,6 +22,8 @@ def stoop_app() -> Stoop:
 
     @app.get("/async")
     async def async_json() -> Message:
+        # One real suspension: the coroutine gives up its worker and is resumed from the pool's
+        # queue. FastAPI's /async does the same with asyncio.sleep(0), so both measure an await.
         await Task.yield_now()
         return Message(1, "Hello, World!")
 
@@ -33,6 +35,8 @@ def stoop_app() -> Stoop:
 
 
 def fastapi_app():
+    import asyncio
+
     from fastapi import FastAPI
     from fastapi.responses import PlainTextResponse as FPlain
     from pydantic import BaseModel
@@ -53,6 +57,10 @@ def fastapi_app():
 
     @app.get("/async")
     async def async_json() -> FMessage:
+        # One real suspension, the counterpart of Task.yield_now() in stoop's /async: asyncio
+        # treats sleep(0) as "give up control once and get rescheduled", with no timer. Without
+        # an await, the coroutine would never yield and the route would measure no async work.
+        await asyncio.sleep(0)
         return FMessage(message_id=1, text="Hello, World!")
 
     @app.get("/items/{item_id}")

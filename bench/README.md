@@ -5,7 +5,9 @@ httptools). It covers four endpoints:
 
 - `plaintext`: returns a fixed string.
 - `json`: returns one object.
-- `async`: an `async def` endpoint that returns one object.
+- `async`: an `async def` endpoint that awaits once and returns one object. The await is a real suspension on
+  both sides (`Task.yield_now()` in flpit-stoop, `asyncio.sleep(0)` in FastAPI): the coroutine gives up control
+  and is resumed, so the route measures what an await costs, not just a function declared `async`.
 - `params`: binds a path parameter and two query parameters.
 
 The same endpoints are implemented in `apps.py`, each the idiomatic way for its framework.
