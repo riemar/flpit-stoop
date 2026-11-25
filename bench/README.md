@@ -12,6 +12,13 @@ httptools). It covers four endpoints:
 
 The same endpoints are implemented in `apps.py`, each the idiomatic way for its framework.
 
+Two more endpoints measure one short, real I/O round trip per request. They need a Redis server and only run when
+you name them in `--endpoints` (see [Short I/O: Redis](#short-io-redis)):
+
+- `redis-sync`: a plain `def` that sends `PING` to Redis on a blocking socket and waits for `+PONG`.
+- `redis-async`: the same as an `async def` on a non-blocking connection: flpit's `IO.wait_readable` in
+  flpit-stoop, asyncio streams in FastAPI.
+
 ## What you need
 
 - **A native load generator.** The script uses [`oha`](https://github.com/hatoo/oha) or `wrk` when either is
@@ -49,6 +56,27 @@ The servers get 4 cores and `oha` gets the other 4. The script then compares:
 Each cell is the median of 3 runs of 10 s with 64 connections (`--rounds`, `--duration`, `--connections`). The
 script prints requests per second and p50/p99 latency as Markdown tables, warns about any non-200 responses, and
 writes the raw numbers to `--output`.
+
+## Short I/O: Redis
+
+`redis-sync` and `redis-async` send `PING` to Redis over pooled connections and wait for the reply. Both
+frameworks speak the protocol by hand with their own I/O, so the numbers show the runtimes, not a Redis client
+library. Start Redis on a core of its own, with persistence off so nothing is written to disk, and give the
+servers one core less:
+
+```bash
+docker run -d --rm --name bench-redis --cpuset-cpus 3 -p 6379:6379 redis:7 --save "" --appendonly no
+
+uv run --group bench python bench/compare_fastapi.py --endpoints redis-sync,redis-async \
+    --server-cpus 0-2 --client-cpus 4-7
+
+docker stop bench-redis
+```
+
+`BENCH_REDIS=host:port` points the servers at another Redis (default `127.0.0.1:6379`); the script checks that it
+answers before it starts. FastAPI keeps one set of connections per event loop, because asyncio streams belong to
+the loop that opened them (on free-threaded Python, Granian's workers are threads of one process, each with its
+own loop). flpit-stoop's non-blocking sockets belong to no loop, so all its workers share one pool.
 
 ## For trustworthy numbers
 

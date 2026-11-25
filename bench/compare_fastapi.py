@@ -34,6 +34,26 @@ ENDPOINTS = {
     "async": "/async",
     "params": "/items/42?q=ab&limit=3",
 }
+# Need a Redis server (BENCH_REDIS, default 127.0.0.1:6379); run only when named in --endpoints.
+REDIS_ENDPOINTS = {
+    "redis-sync": "/redis/sync",
+    "redis-async": "/redis/async",
+}
+
+
+def require_redis() -> None:
+    """Stop early with a clear message if the Redis endpoints have no Redis to talk to."""
+    import socket
+
+    host, _, port = os.environ.get("BENCH_REDIS", "127.0.0.1:6379").rpartition(":")
+    try:
+        with socket.create_connection((host, int(port)), timeout=2) as conn:
+            conn.sendall(b"PING\r\n")
+            reply = conn.recv(64)
+    except OSError as error:
+        sys.exit(f"the redis endpoints need Redis at {host}:{port} (BENCH_REDIS): {error}")
+    if reply != b"+PONG\r\n":
+        sys.exit(f"{host}:{port} did not answer PING like Redis: {reply!r}")
 
 
 @dataclass
@@ -176,7 +196,9 @@ def main() -> None:
                                                     "(default: number of server CPUs)")
     parser.add_argument("--runtime-threads", type=int, help="Granian I/O threads for flpit-stoop "
                                                             "(default: half the server CPUs, at least 1)")
-    parser.add_argument("--endpoints", default=",".join(ENDPOINTS), help="comma-separated subset")
+    parser.add_argument("--endpoints", default=",".join(ENDPOINTS),
+                        help="comma-separated subset; add redis-sync,redis-async to measure one Redis "
+                             "round trip per request (needs Redis, see bench/README.md)")
     parser.add_argument("--servers", default="stoop,uvicorn,granian",
                         help="comma-separated subset of stoop, uvicorn, granian (FastAPI on each)")
     parser.add_argument("--output", help="also write the raw results as JSON to this file")
@@ -187,7 +209,13 @@ def main() -> None:
     server_cpu_count = len(_expand(args.server_cpus)) if args.server_cpus else (os.cpu_count() or 2)
     args.workers = args.workers or server_cpu_count
     args.runtime_threads = args.runtime_threads or max(1, server_cpu_count // 2)
-    endpoints = {name: ENDPOINTS[name] for name in args.endpoints.split(",")}
+    known = {**ENDPOINTS, **REDIS_ENDPOINTS}
+    unknown = [name for name in args.endpoints.split(",") if name not in known]
+    if unknown:
+        parser.error(f"unknown endpoints: {', '.join(unknown)} (known: {', '.join(known)})")
+    endpoints = {name: known[name] for name in args.endpoints.split(",")}
+    if any(name in REDIS_ENDPOINTS for name in endpoints):
+        require_redis()
     tool = pick_tool(args.tool)
     measure = TOOLS[tool]
 
