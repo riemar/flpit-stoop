@@ -3,8 +3,9 @@ import queue
 import socket
 from dataclasses import dataclass
 
-from flpit.stoop import PlainTextResponse, Stoop, Task
 from flpit.task import IO
+
+from flpit.stoop import PlainTextResponse, Stoop, Task
 
 # /redis/sync and /redis/async: one short, real I/O round trip per request. Each request sends
 # PING to Redis over a pooled connection and waits for +PONG. The routes speak the protocol
