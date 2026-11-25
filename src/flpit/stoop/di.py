@@ -1,7 +1,7 @@
 """Dependency injection modelled on ``Microsoft.Extensions.DependencyInjection``.
 
-* ``ServiceCollection`` collects registrations (singleton / scoped / transient,
-  by type, factory or instance, optionally keyed).
+* ``ServiceCollection`` collects registrations (singleton / scoped / transient /
+  per loop, by type, factory or instance, optionally keyed).
 * ``build_provider()`` compiles every registration into a *call site*: a plain
   function that produces the instance. Resolution at request time is a dict
   lookup plus a call; no signature inspection happens after build.
@@ -13,11 +13,18 @@
   (.NET ``DispatchProxy``) that is an instance of the service type and routes
   every public method call through interceptors.
 * The provider validates on build: unknown dependencies, cycles and captive
-  dependencies (a singleton depending on a scoped service) fail fast.
+  dependencies (a singleton depending on a scoped service, anything but a per-loop
+  service depending on a per-loop one) fail fast.
+
+Per-loop services are for asyncio clients, which belong to one event loop
+(``flpit.asyncio_bridge``): the container keeps one instance per loop. A service
+that lives longer than a call takes ``PerLoop[T]`` and reads ``.current`` in the
+call; an ``@asyncio_task`` function can take ``Loop[T]``.
 """
 from __future__ import annotations
 
 import inspect
+import sys
 import threading
 import types
 import typing
@@ -49,6 +56,7 @@ class Lifetime(Enum):
     SINGLETON = "singleton"
     SCOPED = "scoped"
     TRANSIENT = "transient"
+    PER_LOOP = "per loop"
 
 
 class DependencyError(Exception):
@@ -64,7 +72,8 @@ class CircularDependencyError(DependencyError):
 
 
 class ScopeValidationError(DependencyError):
-    """A singleton captured a scoped service, or a scoped service was resolved from the root."""
+    """A captive dependency (a singleton holding a scoped service, a service holding a per-loop
+    one), or a scoped service resolved from the root."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +95,8 @@ class ServiceDescriptor:
     inner: ServiceDescriptor | None = None
     decorator: Any = None
     interceptors: tuple[Any, ...] = ()
+    # Per-loop services: create the instance on every bridge loop before it takes work.
+    warm: bool = False
 
     @property
     def describes(self) -> str:
@@ -154,6 +165,22 @@ class ServiceCollection:
             factory: Callable[..., Any] | None = None, key: Hashable | None = None,
     ) -> ServiceCollection:
         return self._add(Lifetime.TRANSIENT, service_type, implementation, factory, key)
+
+    def add_per_loop(
+            self, service_type: Any, implementation: type | None = None, *,
+            factory: Callable[..., Any] | None = None, key: Hashable | None = None, warm: bool = False,
+    ) -> ServiceCollection:
+        """One instance per asyncio event loop, for asyncio clients (``httpx.AsyncClient``, asyncpg pools).
+
+        Only asyncio code running on a loop (``@asyncio_task``) can resolve the instance itself, and
+        only per-loop services may take it in their constructor. Everything else takes
+        ``PerLoop[T]`` (``flpit.asyncio_bridge``) and reads ``.current`` on the loop. ``factory`` may
+        be an ``async def``; with ``warm=True`` every loop creates its instance before it takes work.
+        Instances are closed with their loop, and all of them when the provider closes.
+        """
+        self._add(Lifetime.PER_LOOP, service_type, implementation, factory, key)
+        self._descriptors[-1].warm = warm
+        return self
 
     def add_instance(self, service_type: Any, instance: Any, *, key: Hashable | None = None) -> ServiceCollection:
         """Register an existing object as a singleton. It is never disposed by the container."""
@@ -235,10 +262,18 @@ type CallSite = Callable[["ServiceScope"], Any]
 @dataclass(slots=True)
 class _Dependency:
     name: str
-    kind: str  # "service" | "all" | "optional" | "provider" | "default" | "inner"
+    kind: str  # "service" | "all" | "optional" | "provider" | "default" | "inner" | "per_loop"
     service_type: Any = None
     key: Hashable | None = None
     default: Any = _MISSING
+
+
+def _per_loop_type(annotation: Any) -> Any:
+    """``T`` for a ``PerLoop[T]`` annotation, else _MISSING (the bridge is only imported by code that uses it)."""
+    bridge = sys.modules.get("flpit.asyncio_bridge")
+    if bridge is not None and get_origin(annotation) is bridge.PerLoop and get_args(annotation):
+        return get_args(annotation)[0]
+    return _MISSING
 
 
 def _unwrap_annotated(annotation: Any) -> tuple[Any, tuple[Any, ...]]:
@@ -282,6 +317,10 @@ def _constructor_dependencies(target: Any, inner_type: Any = _MISSING) -> list[_
         if base is ServiceProvider or base is ServiceScope:
             deps.append(_Dependency(param.name, "provider"))
             continue
+        per_loop = _per_loop_type(base)
+        if per_loop is not _MISSING:
+            deps.append(_Dependency(param.name, "per_loop", per_loop, key=key))
+            continue
         origin = get_origin(base)
         if origin in (list, Sequence, Iterable, tuple) and get_args(base):
             deps.append(_Dependency(param.name, "all", get_args(base)[0], key=key))
@@ -319,6 +358,7 @@ class ServiceProvider:
         self._sites: dict[int, CallSite] = {}
         self._slots: dict[int, _Slot] = {}
         self._building: set[int] = set()
+        self._per_loops: dict[int, Any] = {}  # id(descriptor) -> its PerLoop
         self._lock = threading.RLock()
         self._closed = False
         self.root = ServiceScope(self, None)
@@ -328,7 +368,12 @@ class ServiceProvider:
         for service_key, registered in self._by_key.items():
             self._resolve_cache[service_key] = self._site(registered[-1])
         if validate:
-            self.validate()
+            try:
+                self.validate()
+            except BaseException:
+                for accessor in self._per_loops.values():  # created while compiling; nobody can close them now
+                    accessor.close()
+                raise
 
     # -- compilation --------------------------------------------------------
 
@@ -347,6 +392,25 @@ class ServiceProvider:
             raise ServiceNotFoundError(f"no service registered for {_name(service_type)}"
                                        + (f" with key {key!r}" if key is not None else ""))
         return site
+
+    def per_loop(self, service_type: Any, key: Hashable | None = None) -> Any:
+        """The ``PerLoop`` that holds the per-loop instances of ``service_type``."""
+        registered = self._by_key.get((service_type, key))
+        if not registered or registered[-1].lifetime is not Lifetime.PER_LOOP:
+            raise ScopeValidationError(
+                f"PerLoop[{_name(service_type)}] needs {_name(service_type)} registered with add_per_loop()"
+            )
+        descriptor = registered[-1]
+        self._site(descriptor)
+        return self._per_loops[id(descriptor)]
+
+    def per_loop_services(self) -> dict[Any, Any]:
+        """Every unkeyed per-loop service type and its ``PerLoop`` (for ``asyncio_bridge.provide``)."""
+        return {
+            service_type: self.per_loop(service_type)
+            for (service_type, key), registered in self._by_key.items()
+            if key is None and registered[-1].lifetime is Lifetime.PER_LOOP
+        }
 
     def call_site_all(self, service_type: Any, key: Hashable | None = None) -> CallSite:
         cache_key = (service_type, key)
@@ -372,6 +436,9 @@ class ServiceProvider:
             return lambda scope: value
         if kind == "all":
             return self.call_site_all(dep.service_type, dep.key)
+        if kind == "per_loop":
+            accessor = self.per_loop(dep.service_type, dep.key)
+            return lambda scope: accessor
         if kind == "optional":
             if self.is_registered(dep.service_type, dep.key):
                 return self.call_site(dep.service_type, dep.key)
@@ -460,6 +527,18 @@ class ServiceProvider:
                 return instance
             return transient
 
+        if lifetime is Lifetime.PER_LOOP:
+            from flpit.asyncio_bridge import PerLoop
+
+            root = self.root
+            accessor: PerLoop[Any] = PerLoop(lambda: create(root), warm=descriptor.warm)
+            self._per_loops[id(descriptor)] = accessor
+            root._track(accessor)  # closes every loop's instance with the provider
+
+            def per_loop(scope: ServiceScope) -> Any:
+                return accessor.current
+            return per_loop
+
         slot = _Slot(descriptor)
         if lifetime is Lifetime.SINGLETON:
             root = self.root
@@ -504,6 +583,13 @@ class ServiceProvider:
                     )
             elif dep.kind == "all":
                 edges.append((dep.name, list(self._by_key.get((dep.service_type, dep.key), ()))))
+            elif dep.kind == "per_loop":
+                registered = self._by_key.get((dep.service_type, dep.key))
+                if not registered or registered[-1].lifetime is not Lifetime.PER_LOOP:
+                    raise ScopeValidationError(
+                        f"{descriptor.describes} takes PerLoop[{_name(dep.service_type)}] (parameter "
+                        f"{dep.name!r}), but {_name(dep.service_type)} is not registered with add_per_loop()"
+                    )
         return edges
 
     def validate(self) -> None:
@@ -514,18 +600,28 @@ class ServiceProvider:
             ident = id(descriptor)
             if state.get(ident) == 1:
                 raise CircularDependencyError(" -> ".join([*path, _name(descriptor.service_type)]))
-            if owner_lifetime is Lifetime.SINGLETON and descriptor.lifetime is Lifetime.SCOPED:
+            if owner_lifetime in (Lifetime.SINGLETON, Lifetime.PER_LOOP) and descriptor.lifetime is Lifetime.SCOPED:
                 raise ScopeValidationError(
-                    f"singleton {path[-1] if path else '?'} depends on scoped "
+                    f"{owner_lifetime.value} {path[-1] if path else '?'} depends on scoped "
                     f"{_name(descriptor.service_type)} (captive dependency)"
                 )
-            if state.get(ident) == 2 and owner_lifetime is not Lifetime.SINGLETON:
+            if owner_lifetime is not None and owner_lifetime is not Lifetime.PER_LOOP \
+                    and descriptor.lifetime is Lifetime.PER_LOOP:
+                service = _name(descriptor.service_type)
+                raise ScopeValidationError(
+                    f"{owner_lifetime.value} {path[-1] if path else '?'} depends on per-loop {service} "
+                    f"(captive dependency: it would keep the instance of one asyncio loop). "
+                    f"Take PerLoop[{service}] and read .current in the call, or register it with add_per_loop()"
+                )
+            if state.get(ident) == 2 and owner_lifetime not in (Lifetime.SINGLETON, Lifetime.PER_LOOP):
                 return
             state[ident] = 1
             effective = descriptor.lifetime
-            # A transient created by a singleton lives as long as the singleton.
+            # A transient created by a singleton (or per-loop service) lives as long as its owner.
             if owner_lifetime is Lifetime.SINGLETON:
                 effective = Lifetime.SINGLETON
+            elif owner_lifetime is Lifetime.PER_LOOP and effective is Lifetime.TRANSIENT:
+                effective = Lifetime.PER_LOOP
             for _, targets in self._edges(descriptor):
                 for target in targets:
                     visit(target, [*path, _name(descriptor.service_type)], effective)

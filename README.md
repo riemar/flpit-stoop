@@ -101,6 +101,32 @@ def todos(repo: TodoRepository) -> list[Todo]:              # registered types a
 
 An interceptor is a callable `(invocation) -> result`, or an object with `intercept(invocation)`. Call `invocation.proceed()` to continue the chain. For async methods, `proceed()` returns an awaitable and the interceptor can be `async def`.
 
+### asyncio clients: one per loop
+
+Prefer a library's sync client (one shared `httpx.Client`). For libraries that only exist for asyncio, register the client per loop. asyncio clients belong to one event loop, and flpit's asyncio bridge runs several loops, so the container keeps one instance per loop:
+
+```python
+from flpit.asyncio_bridge import PerLoop
+from flpit.task import asyncio_task
+
+services.add_per_loop(httpx.AsyncClient, factory=lambda: httpx.AsyncClient(timeout=10), warm=True)
+services.add_singleton(GitHubApi)
+
+class GitHubApi:
+    def __init__(self, clients: PerLoop[httpx.AsyncClient]) -> None:   # not the client itself
+        self._clients = clients
+
+    @asyncio_task
+    async def repo(self, name: str, token: CancellationToken) -> dict:  # a client disconnect cancels it
+        return (await self._clients.current.get(f"https://api.github.com/repos/{name}")).json()
+```
+
+- **Captive check:** a singleton, scoped or transient service that takes the client itself fails when the container is built. It would keep one loop's client; the error points to `PerLoop[...]`. Per-loop services may take it directly.
+- **`warm=True`:** creates the client on every loop before the loop takes work.
+- **Closing:** the clients close with their loop and when the app shuts down.
+- **`Loop[T]` parameters:** `@asyncio_task` functions with `client: Loop[httpx.AsyncClient] = injected` receive the same instances.
+- **Thread-safe async clients:** a client like pyreqwest's `Client` needs none of this. Register it as a plain singleton.
+
 ### Cooperative cancellation
 
 ```python

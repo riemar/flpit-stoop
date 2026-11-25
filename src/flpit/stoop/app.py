@@ -190,6 +190,13 @@ class Stoop(Router):
             if isinstance(hosted, type) and hosted not in collection:
                 collection.add_singleton(hosted)
         self._services = provider = collection.build_provider(validate=True)
+        per_loop_services = provider.per_loop_services()
+        if per_loop_services:
+            from flpit import asyncio_bridge
+
+            # Loop[T] parameters of @asyncio_task functions receive the container's instances.
+            for service_type, accessor in per_loop_services.items():
+                asyncio_bridge.provide(service_type, accessor)
 
         if self.openapi_url and not any(r.name == "openapi" for r in self.routes):
             from .openapi import add_openapi_routes
