@@ -1,4 +1,5 @@
-"""flpit-stoop vs. standard FastAPI (fastapi[standard]: uvicorn + uvloop + httptools), and FastAPI on Granian.
+"""flpit-stoop vs. standard FastAPI (fastapi[standard]: uvicorn + uvloop + httptools), FastAPI on Granian,
+and ASP.NET Core on Kestrel in a container (--servers ...,kestrel; needs Docker).
 
     uv run --group bench python bench/compare_fastapi.py                 # auto-detects oha / wrk
     uv run --group bench python bench/compare_fastapi.py --server-cpus 0-3 --client-cpus 4-7
@@ -28,6 +29,8 @@ from loadgen import run as python_loadgen  # noqa: E402
 from run import free_port, wait  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+KESTREL = "ASP.NET Core (Kestrel)"
+ASPNET_IMAGE = "flpit-stoop-bench-aspnet"
 ENDPOINTS = {
     "plaintext": "/plaintext",
     "json": "/json",
@@ -155,8 +158,31 @@ def _expand(cpus: str | None) -> set[int]:
 
 # -- servers ------------------------------------------------------------------------------
 
+def build_aspnet_image() -> str:
+    """Build the ASP.NET Core image (cached after the first build); return the ASP.NET Core version in it."""
+    if shutil.which("docker") is None:
+        sys.exit("the kestrel server runs in a container and needs Docker")
+    subprocess.run(["docker", "build", "--quiet", "-t", ASPNET_IMAGE, os.path.join(HERE, "aspnet")],
+                   check=True, stdout=subprocess.DEVNULL)
+    runtimes = subprocess.run(["docker", "run", "--rm", "--entrypoint", "dotnet", ASPNET_IMAGE, "--list-runtimes"],
+                              check=True, capture_output=True, text=True).stdout
+    match = re.search(r"Microsoft\.AspNetCore\.App (\S+)", runtimes)
+    return match.group(1) if match else "?"
+
+
+def container_name(port: int) -> str:
+    return f"{ASPNET_IMAGE}-{port}"
+
+
 def server_command(kind: str, port: int, args: argparse.Namespace) -> list[str]:
     py = sys.executable
+    if kind == KESTREL:
+        # Host networking, so the load reaches Kestrel without Docker's port proxy; --cpuset-cpus pins it
+        # like taskset pins the Python servers, and .NET sizes its thread pool from those CPUs.
+        return ["docker", "run", "--rm", "--name", container_name(port), "--network", "host",
+                *(["--cpuset-cpus", args.server_cpus] if args.server_cpus else []),
+                "-e", f"BENCH_REDIS={os.environ.get('BENCH_REDIS', '127.0.0.1:6379')}",
+                ASPNET_IMAGE, "--urls", f"http://127.0.0.1:{port}"]
     if kind == "flpit-stoop":
         code = ("from apps import stoop_app; from flpit.stoop.server import Server; "
                 f"Server(stoop_app(), port={port}, runtime_threads={args.runtime_threads}, "
@@ -200,7 +226,8 @@ def main() -> None:
                         help="comma-separated subset; add redis-sync,redis-async to measure one Redis "
                              "round trip per request (needs Redis, see bench/README.md)")
     parser.add_argument("--servers", default="stoop,uvicorn,granian",
-                        help="comma-separated subset of stoop, uvicorn, granian (FastAPI on each)")
+                        help="comma-separated subset of stoop, uvicorn, granian (FastAPI on each), and kestrel "
+                             "(ASP.NET Core in a container, needs Docker)")
     parser.add_argument("--output", help="also write the raw results as JSON to this file")
     args = parser.parse_args()
 
@@ -236,6 +263,9 @@ def main() -> None:
             kinds.append(f"FastAPI + {server}")
             if args.workers > 1:
                 kinds.append(f"FastAPI + {server}, {args.workers} workers")
+    if "kestrel" in servers:
+        print(f"ASP.NET Core {build_aspnet_image()} on Kestrel, in a container ({ASPNET_IMAGE})")
+        kinds.append(KESTREL)
     results: dict[str, dict[str, Sample]] = {}
     for kind in kinds:
         port = free_port()
@@ -244,6 +274,11 @@ def main() -> None:
         try:
             wait(port)
             time.sleep(0.5)
+            # Warm every endpoint before the first measurement: .NET compiles its hot paths again,
+            # optimized, during the first seconds under load (tiered compilation), which would leave
+            # the first endpoint measured too low. The Python servers are not affected.
+            for path in endpoints.values():
+                measure(f"http://127.0.0.1:{port}{path}", min(3.0, args.duration), args.connections, args.client_cpus)
             results[kind] = {}
             for name, path in endpoints.items():
                 url = f"http://127.0.0.1:{port}{path}"
@@ -255,6 +290,9 @@ def main() -> None:
                 results[kind][name] = Sample(median, chosen.p50_ms, chosen.p99_ms, sum(s.errors for s in samples))
                 print(f"  {kind:<32} {name:<10} {median:>12,.0f} req/s", flush=True)
         finally:
+            if kind == KESTREL:
+                subprocess.run(["docker", "rm", "-f", container_name(port)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
             stop(process)
 
     names = list(endpoints)

@@ -78,6 +78,22 @@ answers before it starts. FastAPI keeps one set of connections per event loop, b
 the loop that opened them (on free-threaded Python, Granian's workers are threads of one process, each with its
 own loop). flpit-stoop's non-blocking sockets belong to no loop, so all its workers share one pool.
 
+## ASP.NET Core on Kestrel
+
+`--servers ...,kestrel` adds ASP.NET Core 10 on Kestrel, in a container built from `bench/aspnet` (minimal API,
+the routes of `apps.py` including the Redis ones, default JSON serializer, logging off). It needs Docker on Linux;
+the script builds the image on first use (`flpit-stoop-bench-aspnet`) and runs it with host networking, so no
+Docker port proxy sits in the way, pinned to `--server-cpus` with `--cpuset-cpus`:
+
+```bash
+uv run --group bench python bench/compare_fastapi.py --servers stoop,kestrel \
+    --server-cpus 0-3 --client-cpus 4-7
+```
+
+Every server gets one warm-up pass over all endpoints before the first measurement: .NET compiles its hot paths
+again, optimized, during its first seconds under load, and without the pass the first endpoint came out about a
+third too low.
+
 ## For trustworthy numbers
 
 - Close browsers, IDEs and other busy programs. On a laptop, plug in the power supply.
