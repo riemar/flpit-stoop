@@ -179,6 +179,39 @@ def test_an_uploaded_filename_is_never_used_as_a_path(tmp_path):
     assert not (tmp_path.parent / "escaped.txt").exists() and not (tmp_path / "escaped.txt").exists()
 
 
+def test_an_unknown_charset_is_400_not_500(client):
+    # Found by fuzzing: charset=... with no Python codec raised LookupError, so the request ended in a 500.
+    with pytest.raises(HTTPException) as info:
+        parse_form(b"a=1", "application/x-www-form-urlencoded; charset=nope")
+    assert info.value.status_code == 400
+    response = client.post("/raw", content=b"a=1",
+                           headers={"content-type": "application/x-www-form-urlencoded; charset=nope"})
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("boundary", ["Ā", "a\x00b", "a ", "a;b", "x" * 201])
+def test_a_boundary_outside_rfc_2046_is_400(boundary):
+    # Found by fuzzing: a non-Latin-1 boundary raised UnicodeEncodeError (over HTTP it was already a 415).
+    with pytest.raises(HTTPException) as info:
+        parse_multipart(b"--x--", boundary)
+    assert info.value.status_code == 400
+
+
+@pytest.mark.parametrize("name", ['a"b', "a\\b", 'x"; filename="evil.txt', "a\\", "ä \\ \"ü\""])
+def test_encode_multipart_round_trips_quotes_and_backslashes(name):
+    # Found by fuzzing: names and filenames went into the part headers unescaped, so a quote ended the parameter
+    # (TestClient builds its multipart bodies with encode_multipart).
+    body, content_type = encode_multipart({name: "v"}, {"f": (name, b"data")})
+    form = parse_form(body, content_type)
+    assert form[name] == "v"
+    assert form["f"].filename == name and form["f"].data == b"data"
+
+
+def test_encode_multipart_percent_encodes_line_breaks_like_browsers():
+    body, content_type = encode_multipart({}, {"f": ("a\r\nb.txt", b"data")})
+    assert parse_form(body, content_type)["f"].filename == "a%0D%0Ab.txt"
+
+
 def test_other_content_types_are_415():
     with pytest.raises(HTTPException) as info:
         parse_form(b"{}", "application/json")

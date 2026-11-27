@@ -158,6 +158,8 @@ def parse_urlencoded(body: bytes, encoding: str = "utf-8") -> FormData:
         text = body.decode(encoding)
     except UnicodeDecodeError as error:
         raise _bad("not valid text") from error
+    except LookupError as error:  # charset=... names no codec Python knows
+        raise _bad(f"unknown charset {encoding[:40]!r}") from error
     try:
         items = parse_qsl(text, keep_blank_values=True, max_num_fields=MAX_FORM_PARTS, encoding=encoding)
     except ValueError as error:  # more than MAX_FORM_PARTS fields
@@ -176,8 +178,12 @@ def _check_value_length(name: str, value: str) -> None:
         raise HTTPException(413, f"Form field {name[:100]!r} is longer than {MAX_FORM_VALUE_LENGTH} characters")
 
 
+# RFC 2046 §5.1.1: 1 to 70 of these, not ending in a space. Longer ones are accepted, up to 200, as before.
+_BOUNDARY_CHARS = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'()+_,-./:=? ")
+
+
 def parse_multipart(body: bytes, boundary: str) -> FormData:
-    if not boundary or len(boundary) > 200:
+    if not boundary or len(boundary) > 200 or not _BOUNDARY_CHARS.issuperset(boundary) or boundary.endswith(" "):
         raise _bad("missing or invalid multipart boundary")
     delimiter = b"--" + boundary.encode("latin-1")
     separator = b"\r\n" + delimiter
@@ -247,6 +253,13 @@ def parse_form(body: bytes, content_type: str | None) -> FormData:
     )
 
 
+def _quoted(value: str) -> str:
+    """A name or filename for a quoted Content-Disposition parameter. Backslash and quote are escaped as in a
+    quoted-string (which ``_params`` undoes); CR and LF can't be escaped there, so they're percent-encoded as
+    browsers do (HTML's multipart/form-data encoding algorithm)."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "%0D").replace("\n", "%0A")
+
+
 def encode_multipart(
         fields: dict[str, Any] | None = None, files: dict[str, Any] | None = None, boundary: str | None = None,
 ) -> tuple[bytes, str]:
@@ -266,13 +279,13 @@ def encode_multipart(
     for name, value in (fields or {}).items():
         for item in value if isinstance(value, (list, tuple)) else [value]:
             data = item if isinstance(item, bytes) else str(item).encode()
-            part(f'Content-Disposition: form-data; name="{name}"', data)
+            part(f'Content-Disposition: form-data; name="{_quoted(name)}"', data)
     for name, value in (files or {}).items():
         for item in value if isinstance(value, list) else [value]:
             filename, data, *rest = item
             content_type = rest[0] if rest else "application/octet-stream"
             data = data.encode() if isinstance(data, str) else data
-            part(f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+            part(f'Content-Disposition: form-data; name="{_quoted(name)}"; filename="{_quoted(filename)}"\r\n'
                  f"Content-Type: {content_type}", data)
     out.write(f"--{boundary}--\r\n".encode())
     return out.getvalue(), f"multipart/form-data; boundary={boundary}"
