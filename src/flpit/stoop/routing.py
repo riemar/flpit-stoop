@@ -10,12 +10,13 @@ segments. Templates support ASP.NET-style constraints::
 """
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .http import _UNSET
+from .http import _UNSET, Request
 
 if TYPE_CHECKING:
     from .binding import EndpointPlan
@@ -160,6 +161,25 @@ class Router:
 
     def options(self, path: str, **options: Any) -> Callable[[Any], Any]:
         return self.route(path, ("OPTIONS",), **options)
+
+    def static_files(self, path: str, directory: str | os.PathLike[str], **options: Any) -> Route:
+        """Serve the files below ``directory`` at ``path`` (ASP.NET Core's ``UseStaticFiles``), e.g.
+        ``app.static_files("/static", "wwwroot")``. See ``flpit.stoop.static`` for what is and isn't served.
+
+        ``options`` are route options such as ``name=``; the route is left out of the OpenAPI document.
+        """
+        from .static import StaticFiles
+
+        if not path.startswith("/") or path.endswith("/"):
+            raise ValueError("static files path must start with '/' and not end with '/'")
+        files = StaticFiles(directory)
+
+        def static_file(request: Request, path: str) -> Any:
+            return files(request, path)
+
+        options.setdefault("include_in_schema", False)
+        options.setdefault("name", f"static:{path}")
+        return self.add_route(f"{path}/{{path:path}}", static_file, ("GET",), **options)
 
     def websocket(self, path: str, *, name: str | None = None) -> Callable[[Any], Any]:
         def decorator(endpoint: Callable[..., Any]) -> Callable[..., Any]:

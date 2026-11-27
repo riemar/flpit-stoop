@@ -211,6 +211,14 @@ class _Proto:
                 self.body = handle.read()
             self.responded.set()
 
+    def response_file_range(self, status: int, headers: list[tuple[str, str]], file: str, start: int, end: int) -> None:
+        if self._respond(status, headers):  # end is exclusive, as in Granian
+            self.file = file
+            with open(file, "rb") as handle:
+                handle.seek(start)
+                self.body = handle.read(end - start)
+            self.responded.set()
+
     def response_stream(self, status: int, headers: list[tuple[str, str]]) -> _StreamTransport:
         self._respond(status, headers)
         self.streamed = True
