@@ -59,6 +59,18 @@ def build() -> Stoop:
         _record(request)
         return {"keys": len(payload)}
 
+    # Request-content slice: what a JSON body must be sent as, and the form limits.
+    @app.post("/json")
+    def json_body(payload: dict, request: Request) -> dict:
+        _record(request)
+        return {"keys": len(payload)}
+
+    @app.post("/form")
+    async def form(request: Request) -> dict:
+        fields = await request.form()
+        _record(request)
+        return {"fields": len(fields)}
+
     @app.get("/_trace/{scenario}")
     def trace(scenario: str) -> dict:
         with _lock:

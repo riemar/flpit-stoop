@@ -73,6 +73,20 @@ app.MapPost("/slow", (JsonElement payload, HttpRequest request, Trace trace) =>
     return Results.Json(new { keys = payload.EnumerateObject().Count() });
 });
 
+// Request-content slice: what a JSON body must be sent as, and the form limits (FormOptions defaults).
+app.MapPost("/json", (JsonElement payload, HttpRequest request, Trace trace) =>
+{
+    trace.Record(request);
+    return Results.Json(new { keys = payload.EnumerateObject().Count() });
+});
+
+app.MapPost("/form", async (HttpRequest request, Trace trace) =>
+{
+    var fields = await request.ReadFormAsync();
+    trace.Record(request);
+    return Results.Json(new { fields = fields.Count });
+});
+
 app.MapControllers();
 
 app.MapGet("/_trace/{scenario}", (string scenario, Trace trace) => Results.Json(new { invoked = trace.Count(scenario) }));

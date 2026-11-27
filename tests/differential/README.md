@@ -1,7 +1,7 @@
 # Differential tests
 
 stoop's direct host and RSGI host, checked against RFC assertions and against ASP.NET Core, the gold standard
-(see `.agents/testplan.md`). This is the first slice of the plan (§13): the body size limit on `POST /limited`.
+(see `.agents/testplan.md`). The slices so far, one file each in `scenarios/`: body size limits, minimum body data rate, routing, validation, and request content (what a JSON body must be sent as, and the form limits).
 
 ```bash
 uv run pytest tests/differential                 # part of the normal test run

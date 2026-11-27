@@ -17,6 +17,15 @@ DEVIATIONS: dict[tuple[str, str], str] = {
     ("routing-wrong-method", "header:allow"): (
         "stoop serves HEAD on every GET route (RFC 9110 §9.1: general-purpose servers MUST support GET and HEAD) "
         "and lists it in Allow; ASP.NET's MapGet doesn't serve HEAD (routing-head-on-get-route)."),
+    **{("content-form-1001-fields", key): (
+        "stoop allows 1,000 form fields and files (Starlette's limit), ASP.NET Core's FormOptions 1,024 values; "
+        "both reject 1,025 (content-form-1025-fields).")
+       for key in ("status", "header:content-type", "json:fields", "json:status", "invoked")},
+    **{(scenario, key): (
+        "Past a FormOptions limit, ReadFormAsync throws InvalidDataException, and an endpoint that reads the form "
+        "itself ends in a 500. stoop answers 413, as for its other request-content limits.")
+       for scenario in ("content-form-1025-fields", "content-form-value-over-limit")
+       for key in ("status", "json:status", "json:type", "json:title")},
 }
 
 

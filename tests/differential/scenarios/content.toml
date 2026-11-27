@@ -1,0 +1,51 @@
+# Request-content slice: what a JSON body must be sent as, and the form limits.
+# POST /json binds a JSON object; POST /form reads the whole form (ASP.NET side: ReadFormAsync, FormOptions defaults).
+
+[[scenario]]
+id = "content-json-as-json"
+request = { method = "POST", path = "/json", text = '{"a":1}' }
+observe = ["status", "header:content-type", "json:keys", "invoked"]
+expect = { status_class = "success" }
+
+[[scenario]]
+id = "content-json-as-plus-json"
+request = { method = "POST", path = "/json", text = '{"a":1}', content_type = "application/merge-patch+json" }
+observe = ["status", "header:content-type", "json:keys", "invoked"]
+
+[[scenario]]
+id = "content-json-as-text-plain"
+request = { method = "POST", path = "/json", text = '{"a":1}', content_type = "text/plain" }
+# FastAPI's CVE-2021-32677: JSON read from text/plain skips the CORS preflight.
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
+
+[[scenario]]
+id = "content-json-without-content-type"
+request = { method = "POST", path = "/json", text = '{"a":1}', content_type = "" }
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
+
+[[scenario]]
+id = "content-form-1000-fields"
+request = { method = "POST", path = "/form", form_fields = 1000 }
+observe = ["status", "header:content-type", "json:fields", "invoked"]
+expect = { status_class = "success" }
+
+[[scenario]]
+id = "content-form-1001-fields"
+request = { method = "POST", path = "/form", form_fields = 1001 }
+observe = ["status", "header:content-type", "json:fields", "json:status", "invoked"]
+
+[[scenario]]
+id = "content-form-1025-fields"
+request = { method = "POST", path = "/form", form_fields = 1025 }
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
+
+[[scenario]]
+id = "content-form-value-at-limit"
+request = { method = "POST", path = "/form", form_fields = 1, form_value_size = 4194304 }
+observe = ["status", "header:content-type", "json:fields", "invoked"]
+expect = { status_class = "success" }
+
+[[scenario]]
+id = "content-form-value-over-limit"
+request = { method = "POST", path = "/form", form_fields = 1, form_value_size = 4194305 }
+observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
