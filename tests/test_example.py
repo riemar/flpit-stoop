@@ -61,3 +61,16 @@ def test_events_health_openapi(example):
     doc = client.get("/openapi.json").json()
     assert "/todos/{todo_id}" in doc["paths"] and doc["info"]["title"] == "Todo API"
     assert client.get("/todos", headers={"Origin": "https://x"}).headers["access-control-allow-origin"] == "*"
+
+
+def test_side_by_side_stoop_app_passes_the_shared_check():
+    # examples/side_by_side/check.py is the contract all three versions (ASP.NET Core, FastAPI, stoop) pass.
+    from flpit.stoop.server import Server
+
+    app = importlib.reload(importlib.import_module("examples.side_by_side.stoop_app")).app
+    check = importlib.import_module("examples.side_by_side.check")
+    host = Server(app, port=0, runtime_threads=1).start()
+    try:
+        check.main(f"http://127.0.0.1:{host.port}")
+    finally:
+        host.stop()

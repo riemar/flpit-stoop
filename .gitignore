@@ -11,3 +11,7 @@ wheels/
 
 # Soak test output
 stability/results/
+
+# .NET build output
+bin/
+obj/
