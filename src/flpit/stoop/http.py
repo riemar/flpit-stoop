@@ -12,7 +12,7 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote_plus
 
-from flpit.task import CancellationToken, CancellationTokenSource
+from flpit.task import CancellationToken, CancellationTokenSource, Task
 
 from ._io import OWNER, IOBridge
 
@@ -329,18 +329,39 @@ class Request:
         except ValueError:
             raise HTTPException(400, "Invalid Content-Length header") from None
 
-    def _check_declared_length(self, limit: int | None) -> int | None:
+    async def _check_declared_length(self, limit: int | None) -> int | None:
         declared = self.content_length
         if limit is not None and declared is not None and declared > limit:
+            await self._drop_small_body(declared)
             raise PayloadTooLargeError(limit)
         return declared
+
+    async def _drop_small_body(self, declared: int) -> None:
+        """Read and discard a small body that is about to be refused with 413.
+
+        Granian closes the connection after a 413. Closing a socket with request data still unread makes the
+        operating system send a reset, which can destroy the response before the client reads it (the direct
+        host on Windows lost about one 413 in twenty this way). Bodies up to 64 KiB are read first, waiting at
+        most a second; larger ones, and clients waiting for ``100 Continue``, get the 413 at once.
+        """
+        if declared > _DROP_BEFORE_413 or (self.header("expect") or "").lower() == "100-continue":
+            return
+        awaitable = self.proto()
+        try:
+            pending = self.bridge.wait(awaitable)
+            if isinstance(pending, Task):
+                await Task.when_any(pending, Task.delay(_DROP_WAIT))
+                if not pending.done():
+                    self.bridge.cancel(awaitable)
+        except Exception:  # noqa: BLE001 - the 413 goes out regardless
+            pass
 
     async def body(self) -> bytes:
         """The whole request body (buffered once). Raises 413 beyond ``max_body_size``."""
         body = self._body
         if body is None:
             limit = self.max_body_size
-            declared = self._check_declared_length(limit)
+            declared = await self._check_declared_length(limit)
             if limit is None or declared is not None:
                 # Known length (already checked) or no limit: let Granian read it in one go.
                 watch = self._rate_watch() if declared is not None else None
@@ -389,7 +410,7 @@ class Request:
             yield self._body
             return
         limit = self.max_body_size
-        self._check_declared_length(limit)
+        await self._check_declared_length(limit)
         async for chunk in self._read_chunks(limit):
             yield chunk
 
@@ -816,6 +837,12 @@ class HTTPException(Exception):
 
     def to_problem(self) -> ProblemDetails:
         return ProblemDetails(self.status_code, detail=self.detail, **self.extensions)
+
+
+# A body refused with 413 is read and dropped first when it's at most this large, waiting at most _DROP_WAIT
+# seconds (see Request._drop_small_body).
+_DROP_BEFORE_413 = 64 * 1024
+_DROP_WAIT = 1.0
 
 
 class PayloadTooLargeError(HTTPException):

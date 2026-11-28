@@ -371,3 +371,28 @@ def test_direct_server_stop_drains_and_restarts():
         c = http.client.HTTPConnection("127.0.0.1", again.port, timeout=10)
         c.request("GET", "/ping")
         assert c.getresponse().status == 200
+
+
+def test_small_refused_body_is_read_before_the_413():
+    # Granian closes the connection after a 413; unread request data there makes the OS send a reset that can
+    # destroy the response (seen on Windows). Small bodies are read first, a body that never comes for at most ~1 s.
+    app = Stoop(max_body_size=1024)
+
+    @app.post("/limited")
+    async def limited(request: Request) -> dict:
+        return {"size": len(await request.body())}
+
+    with Server(app, port=0, runtime_threads=1) as host:
+        def status(head: bytes, body: bytes = b"") -> tuple[bytes, float]:
+            with socket.create_connection(("127.0.0.1", host.port), timeout=5) as sock:
+                started = time.perf_counter()
+                sock.sendall(head + body)
+                return sock.recv(4096).split(b"\r\n")[0], time.perf_counter() - started
+
+        head = b"POST /limited HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1025\r\n"
+        line, _ = status(head + b"\r\n", b"x" * 1025)
+        assert b" 413 " in line
+        line, elapsed = status(head + b"\r\n")  # declared, never sent
+        assert b" 413 " in line and 0.8 < elapsed < 3.0
+        line, elapsed = status(head + b"Expect: 100-continue\r\n\r\n")  # waiting for 100 Continue: refused at once
+        assert b" 413 " in line and elapsed < 0.5
