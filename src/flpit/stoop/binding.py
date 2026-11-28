@@ -285,6 +285,14 @@ def _classify(
     return make("body")
 
 
+def is_json_media_type(content_type: str | None) -> bool:
+    """``application/json`` or a ``+json`` type (``application/problem+json``), parameters ignored."""
+    if not content_type:
+        return False
+    media_type = content_type.partition(";")[0].strip().lower()
+    return media_type == "application/json" or (media_type.startswith("application/") and media_type.endswith("+json"))
+
+
 def _make_getter(binder: Binder, codec: JsonCodec, services: ServiceProvider) -> Callable[..., Any]:
     source = binder.source
     name = binder.alias
@@ -327,6 +335,10 @@ def _make_getter(binder: Binder, codec: JsonCodec, services: ServiceProvider) ->
                 if required:
                     errors.append({"loc": loc, "msg": "Field required", "type": "missing"})
                 return default
+            if not is_json_media_type(request.header("content-type")):
+                # Like ASP.NET Core. Reading JSON from text/plain would let a cross-site form or fetch post it
+                # without a CORS preflight, so cookie-authenticated endpoints would be open to CSRF (CVE-2021-32677).
+                raise HTTPException(415, "Expected a JSON body ('application/json' or '+json')")
             try:
                 return decode(body)
             except DecodeError as error:

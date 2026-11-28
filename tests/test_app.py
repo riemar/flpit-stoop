@@ -701,3 +701,26 @@ def test_not_found_problem_has_the_rfc9110_type():
         response = client.get("/missing")
     assert response.status_code == 404
     assert response.json()["type"] == "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+
+
+@pytest.mark.parametrize(("filename", "header"), [
+    ("report.pdf", 'attachment; filename="report.pdf"'),
+    ('a"; x="y', 'attachment; filename="a\\"; x=\\"y"'),
+    ("back\\slash", 'attachment; filename="back\\\\slash"'),
+    ("a\r\nset-cookie: x=1", "attachment; filename=\"a__set-cookie: x=1\"; filename*=UTF-8''a%0D%0Aset-cookie%3A%20x%3D1"),
+    ("ä b.txt", "attachment; filename=\"_ b.txt\"; filename*=UTF-8''%C3%A4%20b.txt"),
+])
+def test_file_response_filename_cannot_break_out_of_the_header(tmp_path, filename, header):
+    # A filename taken from user input must not add parameters (quotes) or headers (CR/LF) to the response.
+    target = tmp_path / "data.bin"
+    target.write_bytes(b"data")
+    app = Stoop()
+
+    @app.get("/file")
+    def file(name: str):
+        return FileResponse(target, filename=name)
+
+    with TestClient(app) as client:
+        response = client.get("/file", params={"name": filename})
+    assert response.headers["content-disposition"] == header
+    assert "set-cookie" not in response.headers

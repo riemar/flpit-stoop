@@ -191,7 +191,7 @@ def test_invalid_and_missing_body(client):
     response = client.post("/person", json={"firstName": "Ada", "age": "old"})
     assert response.status_code == 400
     assert list(response.json()["errors"]) == ["person"]
-    response = client.post("/person", content=b"{not json")
+    response = client.post("/person", content=b"{not json", headers={"content-type": "application/json"})
     assert response.status_code == 400
     response = client.post("/person")
     assert response.status_code == 400
@@ -199,10 +199,36 @@ def test_invalid_and_missing_body(client):
     assert client.post("/optional-body").json() == {"present": False}
 
 
+@pytest.mark.parametrize("content_type", [None, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data",
+                                          "application/jsonp", "text/json"])
+def test_json_body_needs_a_json_content_type(client, content_type):
+    # CVE-2021-32677 (FastAPI): JSON read from text/plain skips the CORS preflight, so cookie auth becomes CSRF-able.
+    headers = {"content-type": content_type} if content_type else {}
+    response = client.post("/point", content=b'{"x": 2, "y": 3}', headers=headers)
+    assert response.status_code == 415
+
+
+@pytest.mark.parametrize("content_type", ["application/json", "Application/JSON; charset=utf-8",
+                                          "application/merge-patch+json"])
+def test_json_media_types_are_accepted(client, content_type):
+    response = client.post("/point", content=b'{"x": 2, "y": 3}', headers={"content-type": content_type})
+    assert response.json() == {"sum": 5}
+
+
+@pytest.mark.parametrize("path", ["/raw", "/people", "/point"])
+def test_json_nested_too_deeply_is_400_not_500(client, path):
+    # The decoders run out of stack long before the body limit: 100,000 levels fit in 200 KB.
+    nested = b"[" * 100_000 + b"]" * 100_000
+    deep = {"/raw": b'{"a":' * 100_000 + b"1" + b"}" * 100_000, "/people": nested,
+            "/point": b'{"x":' + nested + b',"y":1}'}[path]
+    response = client.post(path, content=deep, headers={"content-type": "application/json"})
+    assert response.status_code == 400
+
+
 def test_struct_dict_and_explicit_scalar_body(client):
     assert client.post("/point", json={"x": 2, "y": 3}).json() == {"sum": 5}
     assert client.post("/raw", json={"b": 1, "a": 2}).json() == {"keys": ["a", "b"]}
-    assert client.post("/explicit", content=b"21").json() == 42
+    assert client.post("/explicit", content=b"21", headers={"content-type": "application/json"}).json() == 42
 
 
 def test_services_are_injected(client):

@@ -15,6 +15,7 @@ from flpit.stoop import (
 )
 from flpit.stoop.forms import (
     MAX_FORM_PARTS,
+    MAX_FORM_VALUE_LENGTH,
     encode_multipart,
     parse_form,
     parse_multipart,
@@ -56,7 +57,24 @@ def test_multipart_fields_and_files():
     assert doc.filename == 'a;b "c".txt' and doc.content_type == "text/plain"
     assert doc.read() == b"--XyZ is not a boundary without CRLF before it"
     intl = form["intl"]
-    assert intl.filename == "ä b.txt" and intl.data == b"" and intl.content_type == "application/octet-stream"
+    assert intl.filename == "x" and intl.data == b"" and intl.content_type == "application/octet-stream"
+
+
+def test_filename_star_is_ignored_and_utf8_filenames_come_through():
+    # CVE-2026-53537 (python-multipart): RFC 7578 §4.2 forbids filename* in form data. Decoding it lets a proxy that
+    # follows the RFC check "safe.txt" while the app gets "../../etc/passwd". Browsers send UTF-8 in filename.
+    body = (
+        b"--B\r\n"
+        b"Content-Disposition: form-data; name=\"a\"; filename=\"safe.txt\"; filename*=UTF-8''..%2F..%2Fetc%2Fpasswd\r\n\r\n"
+        b"x\r\n"
+        b"--B\r\n"
+        + 'Content-Disposition: form-data; name="b"; filename="ä b.txt"\r\n\r\n'.encode() +
+        b"y\r\n"
+        b"--B--\r\n"
+    )
+    form = parse_multipart(body, "B")
+    assert form["a"].filename == "safe.txt"
+    assert form["b"].filename == "ä b.txt"
 
 
 def test_quoted_boundary_and_charset_in_content_type():
@@ -85,6 +103,80 @@ def test_too_many_parts_is_413():
     with pytest.raises(HTTPException) as info:
         parse_multipart(body, "B")
     assert info.value.status_code == 413
+
+
+def test_too_many_multipart_parts_is_413_as_files_too():
+    # CVE-2023-30798 (Starlette): unlimited parts, made of tiny fields or empty files.
+    files = {"f": [("a.txt", b"")] * (MAX_FORM_PARTS + 1)}
+    body, _ = encode_multipart({}, files, boundary="B")
+    with pytest.raises(HTTPException) as info:
+        parse_multipart(body, "B")
+    assert info.value.status_code == 413
+
+
+def test_too_many_urlencoded_fields_is_413():
+    # CVE-2026-54283 (Starlette): url-encoded forms escaped the limits. Here the limit held, but ended in a 500.
+    with pytest.raises(HTTPException) as info:
+        parse_urlencoded("&".join(f"a{i}=1" for i in range(MAX_FORM_PARTS + 1)).encode())
+    assert info.value.status_code == 413
+    assert len(parse_urlencoded("&".join(f"a{i}=1" for i in range(MAX_FORM_PARTS)).encode())) == MAX_FORM_PARTS
+
+
+@pytest.mark.parametrize("kind", ["urlencoded", "multipart"])
+def test_a_text_field_over_the_value_limit_is_413(kind):
+    # CVE-2024-47874 (Starlette): text fields without a filename were buffered with no size limit.
+    at_limit, over = "x" * MAX_FORM_VALUE_LENGTH, "x" * (MAX_FORM_VALUE_LENGTH + 1)
+    if kind == "urlencoded":
+        assert parse_urlencoded(b"a=" + at_limit.encode())["a"] == at_limit
+        with pytest.raises(HTTPException) as info:
+            parse_urlencoded(b"a=" + over.encode())
+    else:
+        assert parse_multipart(encode_multipart({"a": at_limit}, boundary="B")[0], "B")["a"] == at_limit
+        with pytest.raises(HTTPException) as info:
+            parse_multipart(encode_multipart({"a": over}, boundary="B")[0], "B")
+    assert info.value.status_code == 413
+
+
+def test_files_are_not_bound_by_the_value_limit():
+    big = b"x" * (MAX_FORM_VALUE_LENGTH + 1)
+    body, _ = encode_multipart({}, {"f": ("big.bin", big)}, boundary="B")
+    assert parse_multipart(body, "B")["f"].size == len(big)
+
+
+def test_pathological_content_type_is_parsed_in_linear_time():
+    # CVE-2024-24762 (python-multipart): a crafted Content-Type option sent its regex into catastrophic backtracking.
+    import time
+
+    for content_type in ["multipart/form-data; " + "a" * 200_000 + '; boundary="x',
+                         "multipart/form-data; boundary=" + '\\"' * 100_000,
+                         "multipart/form-data" + "; a=b" * 50_000]:
+        started = time.perf_counter()
+        with pytest.raises(HTTPException):
+            parse_form(b"--x--", content_type)
+        assert time.perf_counter() - started < 1.0
+
+
+def test_junk_around_the_boundaries_is_skipped_in_linear_time():
+    # CVE-2024-53981 (python-multipart): CR/LF before the first and after the last boundary were handled per byte.
+    import time
+
+    body = b"\r\n" * 5_000_000 + encode_multipart({"a": "1"}, boundary="B")[0] + b"\r\n" * 5_000_000
+    started = time.perf_counter()
+    assert parse_multipart(body, "B")["a"] == "1"
+    assert time.perf_counter() - started < 1.0
+
+
+def test_an_uploaded_filename_is_never_used_as_a_path(tmp_path):
+    # CVE-2026-24486 (python-multipart): uploads written to disk under their own filename. stoop keeps uploads in
+    # memory, hands the filename over as it came, and save() writes only where the caller says.
+    body = encode_multipart({}, {"f": ("../../escaped.txt", b"data")}, boundary="B")[0]
+    upload = parse_multipart(body, "B")["f"]
+    assert upload.filename == "../../escaped.txt"
+    target = tmp_path / "inside" / "upload.bin"
+    target.parent.mkdir()
+    upload.save(target)
+    assert target.read_bytes() == b"data"
+    assert not (tmp_path.parent / "escaped.txt").exists() and not (tmp_path / "escaped.txt").exists()
 
 
 def test_other_content_types_are_415():

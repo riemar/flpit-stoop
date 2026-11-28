@@ -10,7 +10,7 @@ from collections.abc import AsyncIterable, Iterable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote_plus
+from urllib.parse import quote, unquote_plus
 
 from flpit.task import CancellationToken, CancellationTokenSource
 
@@ -599,6 +599,19 @@ class RedirectResponse(Response):
         self.headers.append(("location", url))
 
 
+def content_disposition(filename: str, disposition: str = "attachment") -> str:
+    """``attachment; filename="..."`` with the name made safe for a header (RFC 6266), like ASP.NET Core.
+
+    Quotes and backslashes are escaped; characters a quoted string can't carry (non-ASCII, control characters such
+    as CR/LF) become ``_`` there, and the exact name goes into ``filename*`` as percent-encoded UTF-8.
+    """
+    fallback = "".join(c if " " <= c <= "~" else "_" for c in filename).replace("\\", "\\\\").replace('"', '\\"')
+    value = f'{disposition}; filename="{fallback}"'
+    if any(not " " <= c <= "~" for c in filename):
+        value += f"; filename*=UTF-8''{quote(filename, safe='')}"
+    return value
+
+
 class FileResponse(Response):
     """Served by Granian from disk (zero-copy on the Rust side)."""
 
@@ -614,7 +627,7 @@ class FileResponse(Response):
         super().__init__(None, status_code, headers)
         self.headers.append(("content-type", media_type))
         if filename:
-            self.headers.append(("content-disposition", f'attachment; filename="{filename}"'))
+            self.headers.append(("content-disposition", content_disposition(filename)))
 
     def send(self, request: Request) -> Any:
         request.proto.response_file(self.status_code, self.headers, self.path)

@@ -10,7 +10,7 @@ import io
 import os
 from collections.abc import Iterator
 from typing import Any
-from urllib.parse import parse_qsl, unquote
+from urllib.parse import parse_qsl
 
 from .http import HTTPException
 
@@ -22,10 +22,15 @@ __all__ = [
     "parse_multipart",
     "encode_multipart",
     "MAX_FORM_PARTS",
+    "MAX_FORM_VALUE_LENGTH",
 ]
 
 MAX_FORM_PARTS = 1000
 """Upper bound on fields + files in one form (protects against bodies made of tiny parts)."""
+
+MAX_FORM_VALUE_LENGTH = 4 * 1024 * 1024
+"""Upper bound on one text field (not a file), as ASP.NET Core's ``FormOptions.ValueLengthLimit``. Files are bounded
+by the body size limit only."""
 
 _MAX_PART_HEADER = 16 * 1024
 
@@ -153,8 +158,22 @@ def parse_urlencoded(body: bytes, encoding: str = "utf-8") -> FormData:
         text = body.decode(encoding)
     except UnicodeDecodeError as error:
         raise _bad("not valid text") from error
-    items = parse_qsl(text, keep_blank_values=True, max_num_fields=MAX_FORM_PARTS, encoding=encoding)
+    try:
+        items = parse_qsl(text, keep_blank_values=True, max_num_fields=MAX_FORM_PARTS, encoding=encoding)
+    except ValueError as error:  # more than MAX_FORM_PARTS fields
+        raise _too_many_parts() from error
+    for name, value in items:
+        _check_value_length(name, value)
     return FormData(list(items))
+
+
+def _too_many_parts() -> HTTPException:
+    return HTTPException(413, f"Form has more than {MAX_FORM_PARTS} parts")
+
+
+def _check_value_length(name: str, value: str) -> None:
+    if len(value) > MAX_FORM_VALUE_LENGTH:
+        raise HTTPException(413, f"Form field {name[:100]!r} is longer than {MAX_FORM_VALUE_LENGTH} characters")
 
 
 def parse_multipart(body: bytes, boundary: str) -> FormData:
@@ -195,10 +214,9 @@ def parse_multipart(body: bytes, boundary: str) -> FormData:
         if disposition != "form-data" or "name" not in params:
             raise _bad("part without 'Content-Disposition: form-data; name=...'")
         name = params["name"]
+        # RFC 7578 §4.2: no filename* (RFC 5987) in form data; browsers send UTF-8 in filename itself. Decoding it
+        # would let a proxy or WAF that follows the RFC see a different filename than the app (CVE-2026-53537).
         filename = params.get("filename")
-        if "filename*" in params:  # RFC 5987: charset''percent-encoded
-            charset, _, encoded = params["filename*"].partition("''")
-            filename = unquote(encoded, encoding=charset or "utf-8", errors="replace")
         content_type = headers.get("content-type")
         if filename is not None:
             items.append((name, UploadFile(filename, content, content_type or "application/octet-stream", headers)))
@@ -206,12 +224,14 @@ def parse_multipart(body: bytes, boundary: str) -> FormData:
             charset = "utf-8"
             if content_type:
                 charset = _params(content_type)[1].get("charset", "utf-8")
+            if len(content) > MAX_FORM_VALUE_LENGTH:  # checked before decoding, which would copy it
+                raise HTTPException(413, f"Form field {name[:100]!r} is longer than {MAX_FORM_VALUE_LENGTH} bytes")
             try:
                 items.append((name, content.decode(charset)))
             except (UnicodeDecodeError, LookupError) as error:
                 raise _bad(f"field {name!r} is not valid {charset}") from error
         if len(items) > MAX_FORM_PARTS:
-            raise HTTPException(413, f"Form has more than {MAX_FORM_PARTS} parts")
+            raise _too_many_parts()
     return FormData(items)
 
 

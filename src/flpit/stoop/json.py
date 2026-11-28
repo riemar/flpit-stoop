@@ -150,6 +150,8 @@ class JsonCodec:
                     return JsonConvert.deserialize(data, _t, options)
                 except (JsonDeserializationError, JsonSerializationError, msgspec.DecodeError) as error:
                     raise DecodeError(str(error)) from error
+                except RecursionError as error:  # nested deeper than the decoder's stack allows
+                    raise DecodeError("JSON is nested too deeply") from error
             return decode_dataclass
         target = Any if annotation is inspect_empty else annotation
         decoder = msgspec.json.Decoder(target)
@@ -159,6 +161,8 @@ class JsonCodec:
                 return decoder.decode(data)
             except (msgspec.ValidationError, msgspec.DecodeError) as error:
                 raise DecodeError(str(error)) from error
+            except RecursionError as error:  # nested deeper than the decoder's stack allows
+                raise DecodeError("JSON is nested too deeply") from error
         return decode
 
     def decode(self, data: bytes, annotation: Any = Any) -> Any:
