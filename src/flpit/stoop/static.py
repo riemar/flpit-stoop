@@ -12,10 +12,14 @@ Served by Granian straight from disk. Safe by default, like ASP.NET Core:
 - ``ETag`` and ``Last-Modified``, answered with 304 to ``If-None-Match``/``If-Modified-Since``.
 - A single byte range (``Range: bytes=...``, honouring ``If-Range``) for video and audio seeking. Several ranges
   get the whole file, as in ASP.NET Core.
+
+The files are served from the app's own origin, ``.html``, ``.svg`` and ``.js`` included, so whatever can write into
+the directory can run script on the site. Don't point it at a directory that takes uploads.
 """
 from __future__ import annotations
 
 import os
+import re
 import stat
 from email.utils import formatdate, parsedate_to_datetime
 from typing import Any
@@ -40,6 +44,9 @@ CONTENT_TYPES: dict[str, str] = {
     ".zip": "application/zip", ".gz": "application/gzip",
 }
 
+# ASCII digits only: str.isdigit() also accepts "²" or "١", which int() then rejects or reads differently.
+_DIGITS = re.compile(r"[0-9]*")
+
 _FORBIDDEN_CHARS = frozenset("\\:\0") | frozenset(map(chr, range(32)))
 
 
@@ -63,7 +70,11 @@ class StaticFiles:
             return None
         target = os.path.realpath(os.path.join(self.directory, *segments))
         # realpath follows symlinks, so a link that leads out of the directory ends up outside it here.
-        if os.path.normcase(os.path.commonpath([self.directory, target])) != os.path.normcase(self.directory):
+        try:
+            common = os.path.commonpath([self.directory, target])
+        except ValueError:  # Windows: a link to another drive has no common path with the directory
+            return None
+        if os.path.normcase(common) != os.path.normcase(self.directory):
             return None
         return target
 
@@ -150,7 +161,7 @@ def _byte_range(request: Request, etag: str, mtime: float, size: int) -> tuple[i
     if unit.strip().lower() != "bytes" or "," in spec:  # other units, or several ranges: the whole file
         return None
     first, dash, last = spec.strip().partition("-")
-    if not dash or not (first.isdigit() or first == "") or not (last.isdigit() or last == "") or first == last == "":
+    if not dash or not _DIGITS.fullmatch(first) or not _DIGITS.fullmatch(last) or first == last == "":
         return None  # malformed: RFC 9110 §14.2 says ignore it
     if first == "":  # suffix: the last N bytes
         length = int(last)

@@ -116,6 +116,11 @@ def test_a_changed_file_gets_a_new_etag(site, client):
     ("bytes=5-1", 200, None, bytes(range(256)) * 4),       # invalid: ignored
     ("bytes=abc", 200, None, bytes(range(256)) * 4),
     ("items=0-1", 200, None, bytes(range(256)) * 4),
+    # Iris: str.isdigit() accepts these, int() then fails (500) or reads them as other numbers. Malformed: ignored.
+    ("bytes=-²", 200, None, bytes(range(256)) * 4),
+    ("bytes=²-", 200, None, bytes(range(256)) * 4),
+    ("bytes=0-²", 200, None, bytes(range(256)) * 4),
+    ("bytes=١-٢", 200, None, bytes(range(256)) * 4),
 ])
 def test_byte_ranges(client, range_header, status, content_range, body):
     response = client.get("/static/video.mp4", headers={"range": range_header})
@@ -188,3 +193,14 @@ def test_through_a_real_server(site):
             assert status == 404 and b"outside the root" not in body
     finally:
         host.stop()
+
+
+def test_a_path_on_another_drive_is_404_not_500(client, monkeypatch):
+    # Windows: commonpath raises ValueError when a symlink leads to another drive.
+    import flpit.stoop.static as static
+
+    def other_drive(paths):
+        raise ValueError("Paths don't have the same drive")
+
+    monkeypatch.setattr(static.os.path, "commonpath", other_drive)
+    assert client.get("/static/css/site.css").status_code == 404
