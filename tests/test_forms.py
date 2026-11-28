@@ -208,8 +208,12 @@ def test_encode_multipart_round_trips_quotes_and_backslashes(name):
 
 
 def test_encode_multipart_percent_encodes_line_breaks_like_browsers():
-    body, content_type = encode_multipart({}, {"f": ("a\r\nb.txt", b"data")})
-    assert parse_form(body, content_type)["f"].filename == "a%0D%0Ab.txt"
+    # Browsers percent-encode CR and LF in names and filenames (HTML's multipart encoding), and stoop hands them over
+    # as sent, without decoding: a line break comes back as %0D%0A, in a field name as in a filename.
+    body, content_type = encode_multipart({"a\r\nb": "v"}, {"f": ("a\r\nb.txt", b"data")})
+    form = parse_form(body, content_type)
+    assert form["f"].filename == "a%0D%0Ab.txt"
+    assert form["a%0D%0Ab"] == "v"
 
 
 def test_other_content_types_are_415():
