@@ -222,8 +222,7 @@ class _Future:
     ``DirectBridge.wait`` then treats it like any other Granian future.
     """
 
-    __slots__ = ("_loop", "_lock", "_state", "_value", "_callbacks")
-    _asyncio_future_blocking = False
+    __slots__ = ("_loop", "_lock", "_state", "_value", "_callbacks", "_asyncio_future_blocking")
 
     _PENDING, _DONE, _CANCELLED = 0, 1, 2
 
@@ -233,6 +232,7 @@ class _Future:
         self._state = self._PENDING
         self._value: Any = None
         self._callbacks: list[tuple[Any, Any]] = []
+        self._asyncio_future_blocking = False  # asyncio's protocol for awaiting a future from a task
 
     def get_loop(self) -> Any:
         return self._loop

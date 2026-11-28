@@ -168,3 +168,16 @@ def test_flpit_loop_future_cancel_and_late_results():
     pending = loop.create_future()
     with pytest.raises(asyncio.InvalidStateError):
         pending.result()
+
+
+def test_flpit_loop_future_can_be_awaited_directly():
+    # Iris: awaiting a pending _Future raised AttributeError (the slot was missing). flpit's bridges use callbacks;
+    # this drives __await__ the way an asyncio task does: it yields the future, then returns its result.
+    loop = FlpitLoop()
+    future = loop.create_future()
+    awaiting = future.__await__()
+    assert awaiting.send(None) is future and future._asyncio_future_blocking
+    future.set_result("late")
+    with pytest.raises(StopIteration) as stop:
+        awaiting.send(None)
+    assert stop.value.value == "late"
