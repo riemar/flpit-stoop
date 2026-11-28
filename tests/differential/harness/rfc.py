@@ -29,6 +29,9 @@ def check(scenario: Scenario, observation: Observation) -> list[Finding]:
     if expected == "head_supported" and not 200 <= observation.status < 300:
         # RFC 9110 §9.1: all general-purpose servers MUST support the methods GET and HEAD.
         findings.append(Finding("RFC 9110 §9.1", "MUST", f"HEAD on a GET resource got {observation.status}"))
+    if expected == "unsupported_media_type" and observation.status != 415:
+        # RFC 9110 §15.5.16: 415 is the status for content in a format the target resource doesn't support.
+        findings.append(Finding("RFC 9110 §15.5.16", "MUST", f"content in an unsupported format got {observation.status}"))
     if expected == "not_found" and observation.status != 404:
         findings.append(Finding("RFC 9110 §15.5.5", "MUST", f"no matching resource got {observation.status}"))
     if expected == "bad_request" and observation.status != 400:

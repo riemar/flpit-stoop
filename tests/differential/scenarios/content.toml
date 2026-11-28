@@ -1,5 +1,6 @@
 # Request-content slice: what a JSON body must be sent as, and the form limits.
-# POST /json binds a JSON object; POST /form reads the whole form (ASP.NET side: ReadFormAsync, FormOptions defaults).
+# Every scenario but 1,001 fields (where the two differ by design) says what it expects, so a run without the
+# ASP.NET Core oracle still checks stoop. POST /json binds a JSON object; POST /form reads the whole form (ASP.NET side: ReadFormAsync, FormOptions defaults).
 
 [[scenario]]
 id = "content-json-as-json"
@@ -11,17 +12,20 @@ expect = { status_class = "success" }
 id = "content-json-as-plus-json"
 request = { method = "POST", path = "/json", text = '{"a":1}', content_type = "application/merge-patch+json" }
 observe = ["status", "header:content-type", "json:keys", "invoked"]
+expect = { status_class = "success" }
 
 [[scenario]]
 id = "content-json-as-text-plain"
 request = { method = "POST", path = "/json", text = '{"a":1}', content_type = "text/plain" }
 # FastAPI's CVE-2021-32677: JSON read from text/plain skips the CORS preflight.
 observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
+expect = { status_class = "unsupported_media_type" }
 
 [[scenario]]
 id = "content-json-without-content-type"
 request = { method = "POST", path = "/json", text = '{"a":1}', content_type = "" }
 observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
+expect = { status_class = "unsupported_media_type" }
 
 [[scenario]]
 id = "content-form-1000-fields"
@@ -38,6 +42,7 @@ observe = ["status", "header:content-type", "json:fields", "json:status", "invok
 id = "content-form-1025-fields"
 request = { method = "POST", path = "/form", form_fields = 1025 }
 observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
+expect = { status_class = "content_too_large" }
 
 [[scenario]]
 id = "content-form-value-at-limit"
@@ -49,3 +54,4 @@ expect = { status_class = "success" }
 id = "content-form-value-over-limit"
 request = { method = "POST", path = "/form", form_fields = 1, form_value_size = 4194305 }
 observe = ["status", "header:content-type", "json:status", "json:type", "json:title", "invoked"]
+expect = { status_class = "content_too_large" }
