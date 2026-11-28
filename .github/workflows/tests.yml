@@ -33,9 +33,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux only for now: private-repo minutes are limited (macOS/Windows are billed higher).
-        os: [ubuntu-latest]
-        python-version: ["3.13", "3.14t"]
+        # All three systems for pull requests and for main and release branches. Any other push runs Linux only:
+        # macOS minutes count ten times, Windows twice, against the private repo's allowance.
+        os: ${{ fromJSON((github.event_name != 'push' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        python-version: ["3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
     steps:
       - uses: actions/checkout@v7
 
@@ -63,6 +64,7 @@ jobs:
           STOOP_DIFF_ASPNET: "off"  # the ASP.NET Core comparison runs in differential.yml
 
       - name: Build and check distribution
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
         run: |
           uv build
           uvx twine check --strict dist/*
