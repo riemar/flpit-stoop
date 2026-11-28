@@ -15,7 +15,7 @@ from flpit.stoop.testing import TestClient
 def site(tmp_path):
     root = tmp_path / "wwwroot"
     (root / "css").mkdir(parents=True)
-    (root / "css" / "site.css").write_text("body { color: red; }\n")
+    (root / "css" / "site.css").write_bytes(b"body { color: red; }\n")  # bytes: write_text adds \r on Windows
     (root / "index.html").write_text("<h1>hi</h1>")
     (root / "video.mp4").write_bytes(bytes(range(256)) * 4)  # 1,024 bytes
     (root / "app.py").write_text("SECRET = 1\n")
@@ -98,7 +98,7 @@ def test_etag_and_last_modified_answer_304(client):
 def test_a_changed_file_gets_a_new_etag(site, client):
     etag = client.get("/static/css/site.css").headers["etag"]
     target = site / "css" / "site.css"
-    target.write_text("body { color: blue; }\n")
+    target.write_bytes(b"body { color: blue; }\n")
     os.utime(target, ns=(10**18, 10**18))
     response = client.get("/static/css/site.css", headers={"if-none-match": etag})
     assert response.status_code == 200 and "blue" in response.text
