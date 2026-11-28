@@ -1,6 +1,6 @@
 # One API, three frameworks
 
-The same small orders API written three times: on ASP.NET Core minimal APIs, on FastAPI and on flpit-stoop. Each is written the way that framework is normally used, not bent to look like the others. `check.py` runs the same requests against any of them, and all three pass it.
+The same small orders API written three times: on ASP.NET Core minimal APIs, on FastAPI and on flpit-stoop. Each is written the way that framework is normally used, not bent to look like the others. `check.py` runs the same requests against any of them, and all three pass it (checked on 2026-11-27 with ASP.NET Core 10.0.115, FastAPI on uvicorn, and stoop on Python 3.14t; CI runs it against the stoop version on every commit).
 
 | | ASP.NET Core | FastAPI | flpit-stoop |
 |---|---|---|---|
@@ -33,4 +33,4 @@ python examples/side_by_side/check.py http://127.0.0.1:8000
 
 ## Speed
 
-Measured with `bench/compare_fastapi.py` on 4 server cores, Python 3.14t, plaintext endpoint: stoop about 113,000 req/s, ASP.NET Core on Kestrel about 217,000. Against FastAPI on uvicorn (main README, 2-vCPU sandbox): stoop is about 2× faster on `async def` endpoints and 5–11× on sync ones, depending on the endpoint and on Python 3.13 or 3.14t. The bench apps are in `bench/`; rerun them on your own hardware before quoting them.
+Measured by the maintainer with `bench/compare_fastapi.py --servers stoop,kestrel` on one machine (4 server cores, Python 3.14t, Kestrel in Docker on Linux), plaintext endpoint: stoop about 113,000 req/s, ASP.NET Core on Kestrel about 217,000. Against FastAPI on uvicorn (main README, 2-vCPU sandbox): stoop is about 2× faster on `async def` endpoints and 5–11× on sync ones, depending on the endpoint and on Python 3.13 or 3.14t. The bench apps are in `bench/`; rerun them on your own hardware before quoting them.
