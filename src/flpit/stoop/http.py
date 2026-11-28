@@ -440,8 +440,35 @@ class Request:
                 return
             received += len(chunk)
             if limit is not None and received > limit:
+                await self._drop_rest(iterator)
                 raise PayloadTooLargeError(limit)
             yield bytes(chunk)
+
+    async def _drop_rest(self, iterator: Any) -> None:
+        """Read and discard what's left of a streamed body that went over the limit: up to 64 KiB, for at most a
+        second, so the 413 isn't lost to a reset or a client still writing into a closed connection."""
+        deadline = time.monotonic() + _DROP_WAIT
+        dropped = 0
+        try:
+            while dropped <= _DROP_BEFORE_413:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return
+                pending = iterator.__anext__()
+                waiting = self.bridge.wait(pending)
+                if isinstance(waiting, Task):
+                    await Task.when_any(waiting, Task.delay(left))
+                    if not waiting.done():
+                        self.bridge.cancel(pending)
+                        return
+                    chunk = waiting.result()
+                else:
+                    chunk = await waiting
+                if not chunk:
+                    return
+                dropped += len(chunk)
+        except Exception:  # noqa: BLE001 - end of body, transport errors: the 413 goes out regardless
+            return
 
     # -- services -----------------------------------------------------------
 
@@ -839,8 +866,8 @@ class HTTPException(Exception):
         return ProblemDetails(self.status_code, detail=self.detail, **self.extensions)
 
 
-# A body refused with 413 is read and dropped first when it's at most this large, waiting at most _DROP_WAIT
-# seconds (see Request._drop_small_body).
+# A body refused with 413 is read and dropped first when it's at most this large (or, streamed, this much more),
+# waiting at most _DROP_WAIT seconds (see Request._drop_small_body and Request._drop_rest).
 _DROP_BEFORE_413 = 64 * 1024
 _DROP_WAIT = 1.0
 
