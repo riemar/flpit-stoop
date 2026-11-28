@@ -23,6 +23,7 @@ inline without creating a task.
 """
 from __future__ import annotations
 
+import asyncio
 import sysconfig
 import threading
 from queue import Empty, SimpleQueue
@@ -212,11 +213,98 @@ class LoopBridge(IOBridge):
         self.loop.call_soon_threadsafe(function, *args)
 
 
+class _Future:
+    """A thread-safe future in asyncio's shape, for Granian builds that create futures on the loop.
+
+    On Linux and macOS Granian brings its own future type (``PyFutureAwaitable``) and only calls
+    ``call_soon*`` on the loop. The Windows build asks the loop for ``create_future()`` instead and
+    completes it later from a Rust thread through ``call_soon_threadsafe(future.set_result, value)``.
+    ``DirectBridge.wait`` then treats it like any other Granian future.
+    """
+
+    __slots__ = ("_loop", "_lock", "_state", "_value", "_callbacks")
+    _asyncio_future_blocking = False
+
+    _PENDING, _DONE, _CANCELLED = 0, 1, 2
+
+    def __init__(self, loop: Any) -> None:
+        self._loop = loop
+        self._lock = threading.Lock()
+        self._state = self._PENDING
+        self._value: Any = None
+        self._callbacks: list[tuple[Any, Any]] = []
+
+    def get_loop(self) -> Any:
+        return self._loop
+
+    def done(self) -> bool:
+        return self._state != self._PENDING
+
+    def cancelled(self) -> bool:
+        return self._state == self._CANCELLED
+
+    def result(self) -> Any:
+        if self._state == self._CANCELLED:
+            raise asyncio.CancelledError()
+        if self._state == self._PENDING:
+            raise asyncio.InvalidStateError("Result is not ready.")
+        if isinstance(self._value, BaseException):
+            raise self._value
+        return self._value
+
+    def exception(self) -> BaseException | None:
+        if self._state == self._CANCELLED:
+            raise asyncio.CancelledError()
+        if self._state == self._PENDING:
+            raise asyncio.InvalidStateError("Exception is not set.")
+        return self._value if isinstance(self._value, BaseException) else None
+
+    def _settle(self, state: int, value: Any) -> bool:
+        with self._lock:
+            if self._state != self._PENDING:
+                return False  # already settled: a completion racing a cancel loses quietly
+            self._state, self._value = state, value
+            callbacks, self._callbacks = self._callbacks, []
+        for callback, context in callbacks:
+            self._loop.call_soon_threadsafe(callback, self, context=context)
+        return True
+
+    def set_result(self, value: Any) -> None:
+        self._settle(self._DONE, value)
+
+    def set_exception(self, error: BaseException) -> None:
+        self._settle(self._DONE, error() if isinstance(error, type) else error)
+
+    def cancel(self, msg: Any = None) -> bool:
+        return self._settle(self._CANCELLED, None)
+
+    def add_done_callback(self, callback: Any, *, context: Any = None) -> None:
+        with self._lock:
+            if self._state == self._PENDING:
+                self._callbacks.append((callback, context))
+                return
+        self._loop.call_soon_threadsafe(callback, self, context=context)
+
+    def remove_done_callback(self, callback: Any) -> int:
+        with self._lock:
+            before = len(self._callbacks)
+            self._callbacks = [(c, ctx) for c, ctx in self._callbacks if c != callback]
+            return before - len(self._callbacks)
+
+    def __await__(self):
+        if not self.done():
+            self._asyncio_future_blocking = True
+            yield self
+        return self.result()
+
+    __iter__ = __await__
+
+
 class FlpitLoop:
     """The 'event loop' handed to Granian by the direct host.
 
-    Granian only ever calls ``call_soon`` / ``call_soon_threadsafe`` on it, to
-    deliver completions of its future-like objects. The callbacks registered by
+    Granian calls ``call_soon`` / ``call_soon_threadsafe`` on it, to deliver completions
+    of its future-like objects, and on Windows also ``create_future``. The callbacks registered by
     ``DirectBridge`` are non-blocking (they complete a flpit task), so they run
     inline on the calling Rust thread; the awaiting coroutine itself resumes
     on the flpit pool.
@@ -238,6 +326,9 @@ class FlpitLoop:
                 self._on_error(error)
 
     call_soon = call_soon_threadsafe
+
+    def create_future(self) -> _Future:
+        return _Future(self)
 
     def is_running(self) -> bool:
         return True

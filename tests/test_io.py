@@ -129,3 +129,42 @@ def test_owner_creates_on_its_thread_and_hands_the_result_over():
         failed.result()
     assert holder == []
     owner.release()
+
+
+def test_flpit_loop_futures_complete_like_granians_on_windows():
+    # Granian's Windows build asks the loop for create_future() and completes it from a Rust thread through
+    # call_soon_threadsafe(future.set_result, value).
+    loop = FlpitLoop()
+    future = loop.create_future()
+    task = Task.run(await_it(DIRECT.wait(future)))
+    assert not task.wait(0.05)
+    threading.Thread(target=loop.call_soon_threadsafe, args=(future.set_result, b"body")).start()
+    assert task.result() == b"body"
+
+    failed = loop.create_future()
+    failing = Task.run(await_it(DIRECT.wait(failed)))
+    loop.call_soon_threadsafe(failed.set_exception, ConnectionResetError("gone"))
+    with pytest.raises(TransportError, match="ConnectionResetError: gone"):
+        failing.result()
+
+    done = loop.create_future()
+    done.set_result(7)
+    assert isinstance(DIRECT.wait(done), Ready) and done.result() == 7
+
+
+def test_flpit_loop_future_cancel_and_late_results():
+    loop = FlpitLoop()
+    future = loop.create_future()
+    seen = []
+    future.add_done_callback(lambda f: seen.append(f.cancelled()))
+    assert future.cancel() and future.cancelled() and seen == [True]
+    future.set_result("too late")  # a completion racing the cancel is dropped, not raised on the Rust thread
+    with pytest.raises(asyncio.CancelledError):
+        future.result()
+    assert not future.cancel()
+    late = []
+    future.add_done_callback(lambda f: late.append("called"))  # added after settling: runs at once
+    assert late == ["called"]
+    pending = loop.create_future()
+    with pytest.raises(asyncio.InvalidStateError):
+        pending.result()

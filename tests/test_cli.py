@@ -47,6 +47,8 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows can't send SIGINT to a child process; Ctrl+C in a "
+                    "console still reaches serve_forever's handler")
 @pytest.mark.parametrize("mode", ["direct", "rsgi"])
 def test_cli_serves_and_stops_on_sigint(app_module, mode):
     port = free_port()

@@ -24,6 +24,7 @@ import os
 import signal
 import socket
 import threading
+import time
 from typing import Any
 
 from flpit.task import RuntimeShutdownError, Task
@@ -235,10 +236,12 @@ class Server:
         assert self._signal is not None
         self._signal.set()
         drained = self._stopped.wait(timeout)
-        # The worker holds the listening socket; let it go so the port is released now, not when this Server is
-        # collected (on macOS with free-threaded Python the port still accepted connections after stop()).
+        # The worker holds the listening socket; let it go, and give Granian's serving thread a moment to close it,
+        # so the port is free when stop() returns. On macOS with free-threaded Python it still accepted connections
+        # right after the drain.
         self._worker = None
         self._scheduler = None
+        _wait_until_closed(self.host, self.port, timeout=1.0)
         self.app.shutdown()
         if self.shutdown_runtime:
             Task.shutdown()
@@ -264,6 +267,18 @@ class Server:
 
     def __exit__(self, *_: Any) -> None:
         self.stop()
+
+
+def _wait_until_closed(host: str, port: int, timeout: float) -> None:
+    """Return once nothing accepts connections on ``host:port`` any more, or after ``timeout``."""
+    target = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(host, host)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection((target, port), timeout=0.2).close()
+        except OSError:
+            return
+        time.sleep(0.01)
 
 
 def serve(app: Stoop, host: str = "127.0.0.1", port: int = 8000, **options: Any) -> None:
