@@ -75,14 +75,19 @@ def run(app, path, proto, headers):
     return TestResponse(proto), time.perf_counter() - started
 
 
+# Short enough to keep the tests quick, long enough that a loaded CI runner (macOS) delivers the first chunk in
+# time: 0.1 s failed there once.
+GRACE = 0.5
+
+
 def build(**options) -> Stoop:
     app = Stoop(openapi_url=None, **options)
 
-    @app.post("/fast", min_body_rate=MinDataRate(1000, grace_period=0.1))
+    @app.post("/fast", min_body_rate=MinDataRate(1000, grace_period=GRACE))
     async def fast(request: Request) -> dict:
         return {"size": len(await request.body())}
 
-    @app.post("/streamed", min_body_rate=MinDataRate(1000, grace_period=0.1))
+    @app.post("/streamed", min_body_rate=MinDataRate(1000, grace_period=GRACE))
     async def streamed(request: Request) -> dict:
         total = 0
         async for chunk in request.stream():
@@ -93,7 +98,7 @@ def build(**options) -> Stoop:
     async def off(request: Request) -> dict:
         return {"size": len(await request.body())}
 
-    slow = Router("/group", min_body_rate=MinDataRate(1000, grace_period=0.1))
+    slow = Router("/group", min_body_rate=MinDataRate(1000, grace_period=GRACE))
 
     @slow.post("/inherit")
     async def inherit(request: Request) -> dict:
@@ -123,13 +128,13 @@ def test_known_length_body_arriving_in_time_passes():
 
 
 def test_known_length_stalled_body_is_408_at_the_deadline():
-    # deadline = grace 0.1 s + 100 bytes / 1000 B/s = ~0.2 s
+    # deadline = grace 0.5 s + 100 bytes / 1000 B/s = ~0.6 s
     proto = SlowProto([(None, b"x" * 100)], whole_body_delay=None)
     response, elapsed = run(build(), "/fast", proto, [("content-length", "100")])
     assert response.status_code == 408
     assert response.headers["connection"] == "close"
     assert response.json()["status"] == 408
-    assert 0.15 < elapsed < 2.0
+    assert 0.55 < elapsed < 2.5
     assert proto.cancelled.is_set()  # the pending Granian read was cancelled
 
 
@@ -187,7 +192,7 @@ def test_watch_is_released_after_the_body_is_read():
     seen = {}
     app = Stoop(openapi_url=None)
 
-    @app.post("/check", min_body_rate=MinDataRate(1000, grace_period=0.1))
+    @app.post("/check", min_body_rate=MinDataRate(1000, grace_period=GRACE))
     async def check(request: Request) -> dict:
         await request.body()
         seen["watched"] = request.state["_rate_watch"] in stoop_http._HEARTBEAT._watches

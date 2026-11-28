@@ -46,13 +46,21 @@ class Server:
         if self.process is None:
             return
         try:
-            os.killpg(self.process.pid, signal.SIGTERM)
+            _kill(self.process, signal.SIGTERM)
             self.process.wait(10)
         except subprocess.TimeoutExpired:
-            os.killpg(self.process.pid, signal.SIGKILL)
+            _kill(self.process, signal.SIGKILL)
             self.process.wait(5)
         except ProcessLookupError:
             pass
+
+
+def _kill(process: subprocess.Popen, sig: int) -> None:
+    """Signal the server's process group (it may have started children); Windows has no process groups to signal."""
+    if sys.platform == "win32":
+        process.terminate() if sig == signal.SIGTERM else process.kill()
+    else:
+        os.killpg(process.pid, sig)
 
 
 def _free_port() -> int:
@@ -81,7 +89,7 @@ def _spawn(command: list[str], port: int, timeout: float = 20.0, env: dict[str, 
     try:
         _wait(port, process, timeout)
     except BaseException:
-        os.killpg(process.pid, signal.SIGKILL)
+        _kill(process, signal.SIGKILL)
         raise
     return process
 

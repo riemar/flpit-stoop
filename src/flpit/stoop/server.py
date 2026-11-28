@@ -182,11 +182,13 @@ class Server:
 
         holder = ListenerSpec(self.host, self.port, self.backlog).build()
         if self.port == 0:
-            probe = socket.socket(fileno=os.dup(holder.get_fd()))
+            # Wrap the listener only to ask for its port, then detach so it isn't closed. (os.dup on the fd worked
+            # on Linux and macOS, but on Windows the fd is a socket handle that os.dup doesn't accept.)
+            probe = socket.socket(fileno=holder.get_fd())
             try:
                 self.port = probe.getsockname()[1]
             finally:
-                probe.close()
+                probe.detach()
 
         loop = FlpitLoop(on_error=lambda error: _LOG.error("error in I/O completion", exc_info=error))
         scheduler = _new_scheduler(loop, self.app)
@@ -233,6 +235,10 @@ class Server:
         assert self._signal is not None
         self._signal.set()
         drained = self._stopped.wait(timeout)
+        # The worker holds the listening socket; let it go so the port is released now, not when this Server is
+        # collected (on macOS with free-threaded Python the port still accepted connections after stop()).
+        self._worker = None
+        self._scheduler = None
         self.app.shutdown()
         if self.shutdown_runtime:
             Task.shutdown()
