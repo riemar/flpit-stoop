@@ -81,7 +81,7 @@ Rules for every test (riemar, 2026-12-05):
 3. Only what's meaningful and properly testable gets tested.
 4. `TestServer` behaves like Granian; differences are documented and tested over a real socket.
 5. Every test must fail when the behaviour it names is removed.
-6. Signals, not stopwatches.
+6. Signals, not stopwatches: times only as generous limits against hangs, never as proof.
 
 ---
 
