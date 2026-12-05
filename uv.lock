@@ -429,7 +429,7 @@ wheels = [
 
 [[package]]
 name = "flpit-stoop"
-version = "0.1.0.dev1"
+version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "flpit" },
