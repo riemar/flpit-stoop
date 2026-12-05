@@ -23,7 +23,7 @@ from flpit.stoop import (
     ServiceScope,
     Stoop,
 )
-from flpit.stoop.testing import TestClient
+from flpit.stoop.testing import TestServer
 
 
 class Color(enum.Enum):
@@ -120,7 +120,8 @@ def client():
         return {"method": request.method, "path": request.path, "cancellable": token.can_be_cancelled,
                 "query": request.query}
 
-    with TestClient(app) as c:
+    with TestServer(app) as test_server:
+        c = test_server.create_client()
         yield c
 
 
@@ -248,7 +249,8 @@ def test_json_options_are_configurable():
     def echo(person: Person) -> Person:
         return person
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.post("/p", json={"first_name": "x", "age": 1}).json() == {
             "first_name": "x", "age": 1, "tags": [], "address": None}
 
@@ -275,7 +277,8 @@ def test_validation_details_stay_available_for_custom_handlers():
     def n(count: int, page: int = 1) -> dict:
         return {}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/n?page=x").json() == {"details": [
             {"loc": ["query", "count"], "type": "missing"},
             {"loc": ["query", "page"], "type": "type_error"},

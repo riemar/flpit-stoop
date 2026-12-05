@@ -3,17 +3,18 @@ import http.client
 import os
 import sys
 from email.utils import formatdate
+from urllib.parse import quote
 
 import pytest
 
 from flpit.stoop import Router, Stoop
 from flpit.stoop.server import Server
-from flpit.stoop.testing import TestClient
+from flpit.stoop.testing import TestServer
 
 
 @pytest.fixture
 def site(tmp_path):
-    root = tmp_path / "wwwroot"
+    root = tmp_path / "srv" / "wwwroot"  # two levels down, so ../ and ../../ both reach a file
     (root / "css").mkdir(parents=True)
     (root / "css" / "site.css").write_bytes(b"body { color: red; }\n")  # bytes: write_text adds \r on Windows
     (root / "index.html").write_text("<h1>hi</h1>")
@@ -25,7 +26,13 @@ def site(tmp_path):
     (root / ".git").mkdir()
     (root / ".git" / "logo.png").write_bytes(b"png")
     (root / "empty").mkdir()
+    (tmp_path / "srv" / "outside.txt").write_text("outside the root\n")
     (tmp_path / "outside.txt").write_text("outside the root\n")
+    if os.name != "nt":
+        # On Windows these names mean "parent", "drive" and "stream"; elsewhere they are plain file names. Give each
+        # a file, so a request for it would find something to serve if the path checks didn't refuse it.
+        for name in ("..\\outside.txt", "c:\\windows\\win.ini.txt", "css:stream.css"):
+            (root / name).write_text("outside the root\n")
     return root
 
 
@@ -33,7 +40,8 @@ def site(tmp_path):
 def client(site):
     app = Stoop()
     app.static_files("/static", site)
-    with TestClient(app) as test_client:
+    with TestServer(app) as test_server:
+        test_client = test_server.create_client()
         yield test_client
 
 
@@ -61,10 +69,12 @@ def test_directories_and_missing_files_are_404(client, path):
 @pytest.mark.parametrize("path", [
     "../outside.txt", "css/../../outside.txt", "%2e%2e/outside.txt", "..%2f..%2foutside.txt",
     "css%2f..%2f..%2foutside.txt", "..%5coutside.txt", "%252e%252e/outside.txt", "css/./site.css",
-    "%2fetc%2fhosts.txt", "css/site.css%00.png", "c:%5cwindows%5cwin.ini.txt", "css:stream.css",
+    "{absolute}", "css/site.css%00.png", "c:%5cwindows%5cwin.ini.txt", "css:stream.css",
 ])
-def test_paths_cannot_leave_the_directory(client, path):
+def test_paths_cannot_leave_the_directory(client, site, path):
     # Starlette's CVE-2023-29159 was this check on Windows, where backslash and drive letters are separators.
+    # "{absolute}" is an absolute path to a file outside the root; "%252e%252e" must be decoded only once.
+    path = path.format(absolute=quote(str(site.parent.parent / "outside.txt"), safe=""))
     response = client.get(f"/static/{path}")
     assert response.status_code == 404
     assert b"outside the root" not in response.content
@@ -149,7 +159,8 @@ def test_route_options_and_groups(site):
     admin.static_files("/assets", site)
     app.include_router(admin)
     app.static_files("/static", site)
-    with TestClient(app) as test_client:
+    with TestServer(app) as test_server:
+        test_client = test_server.create_client()
         assert test_client.get("/admin/assets/index.html").status_code == 200
         assert test_client.get("/static/index.html").status_code == 200
         assert test_client.get("/openapi.json").json()["paths"] == {}
@@ -188,7 +199,9 @@ def test_through_a_real_server(site):
         assert (status, headers["content-length"], body) == (200, "21", b"")
         status, headers, body = call("GET", "/static/video.mp4", {"range": "bytes=10-12"})
         assert (status, headers["content-range"], body) == (206, "bytes 10-12/1024", bytes([10, 11, 12]))
-        for path in ("%2e%2e/outside.txt", "..%2f..%2foutside.txt", "..%5coutside.txt", ".env"):
+        absolute = quote(str(site.parent.parent / "outside.txt"), safe="")
+        for path in ("%2e%2e/outside.txt", "..%2f..%2foutside.txt", "css%2f..%2f..%2foutside.txt", "..%5coutside.txt",
+                     absolute, "css/site.css%00.png", "c:%5cwindows%5cwin.ini.txt", ".env"):
             status, _, body = call("GET", f"/static/{path}")
             assert status == 404 and b"outside the root" not in body
     finally:

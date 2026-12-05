@@ -81,7 +81,7 @@ The standard `app.__rsgi__` interface is still available for portability. In tha
 | WebSockets | `@app.websocket("/ws/{room}")` with the same parameter binding; `accept`, `receive*`, `send_text/bytes/json`, `close`, `async for` |
 | Hosting | `on_startup` / `on_shutdown`; hosted services (`BackgroundService.execute(stopping_token)`); health checks (`/healthz`, run concurrently with `Task.when_all`-style tasks); graceful drain on stop |
 | OpenAPI | `/openapi.json` (OpenAPI 3.1, with schemas generated from flpit's wire types so names follow the naming policy) and Swagger UI at `/docs` |
-| Testing | `flpit.stoop.testing.TestClient` drives the real dispatch code with no sockets. `client.start(...)` plus `.disconnect()` tests cancellation |
+| Testing | `flpit.stoop.testing.TestServer` (ASP.NET Core's `TestServer`) drives the real dispatch code with no sockets: `with TestServer(app) as server: client = server.create_client()`. `client.start(...)` plus `.disconnect()` tests cancellation |
 
 ### Dependency injection with decorators and proxies
 

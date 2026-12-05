@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from flpit.stoop import HTTPException, Request, Stoop
 from flpit.stoop.forms import _params, encode_multipart, parse_form, parse_multipart, parse_urlencoded
 from flpit.stoop.http import parse_query
-from flpit.stoop.testing import TestClient
+from flpit.stoop.testing import TestServer
 
 SETTINGS = settings(max_examples=int(sys.argv[1]) if len(sys.argv) > 1 else 3000, deadline=None,
                     suppress_health_check=list(HealthCheck), database=None)
@@ -144,7 +144,7 @@ def h(request: Request) -> dict:
     return {"a": request.header("authorization")}
 
 
-client = TestClient(app).__enter__()
+client = TestServer(app).__enter__().create_client()
 
 path_chars = st.characters(min_codepoint=33, max_codepoint=126, exclude_characters="#?")
 

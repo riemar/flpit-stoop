@@ -1,6 +1,8 @@
-"""In-process test client: drives the real dispatch code on the flpit runtime, no sockets.
+"""In-process test server, like ASP.NET Core's ``TestServer``: drives the real dispatch code on the
+flpit runtime, no sockets. Requests reach the app as Granian delivers them (the path percent-decoded).
 
-    with TestClient(app) as client:
+    with TestServer(app) as server:
+        client = server.create_client()
         response = client.get("/items/1")
         assert response.json() == {...}
 
@@ -16,7 +18,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 import msgspec
 from flpit.task import Task
@@ -25,7 +27,7 @@ from ._io import DIRECT
 from .app import Stoop
 from .forms import encode_multipart
 
-__all__ = ["TestClient", "TestResponse", "PendingCall"]
+__all__ = ["TestServer", "TestServerClient", "TestResponse", "PendingCall"]
 
 
 class _Done:
@@ -268,19 +270,35 @@ class PendingCall:
         return self.task.done()
 
 
-class TestClient:
+class TestServer:
+    """Hosts ``app`` in process for tests (ASP.NET Core's ``TestServer``). ``with`` runs the app's
+    startup and shutdown; ``create_client()`` returns a client that sends requests to it."""
+
     __test__ = False
 
-    def __init__(self, app: Stoop, base_headers: Mapping[str, str] | None = None) -> None:
+    def __init__(self, app: Stoop) -> None:
         self.app = app
-        self.base_headers = dict(base_headers or {})
 
-    def __enter__(self) -> TestClient:
+    def __enter__(self) -> TestServer:
         self.app.startup()
         return self
 
     def __exit__(self, *_: Any) -> None:
         self.app.shutdown()
+
+    def create_client(self, headers: Mapping[str, str] | None = None) -> TestServerClient:
+        """A client for this server (``TestServer.CreateClient()``); ``headers`` go with every request."""
+        return TestServerClient(self.app, headers)
+
+
+class TestServerClient:
+    """Sends requests to a ``TestServer``; get it from ``TestServer.create_client()``."""
+
+    __test__ = False
+
+    def __init__(self, app: Stoop, base_headers: Mapping[str, str] | None = None) -> None:
+        self.app = app
+        self.base_headers = dict(base_headers or {})
 
     def start(
             self, method: str, url: str, *, json: Any = None, content: bytes | str | None = None,
@@ -317,7 +335,8 @@ class TestClient:
             header_items.append(("transfer-encoding", "chunked"))
         elif body:
             header_items.append(("content-length", str(len(body))))
-        scope = _Scope(method.upper(), parts.path or "/", query, header_items)
+        # Granian hands the app the percent-decoded path (invalid UTF-8 becomes U+FFFD); so does this server.
+        scope = _Scope(method.upper(), unquote(parts.path or "/", errors="replace"), query, header_items)
         proto = _Proto(body)
         task = Task.run(self.app._entry, scope, proto, DIRECT)
         return PendingCall(task, proto)

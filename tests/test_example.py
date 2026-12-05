@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from flpit.stoop.testing import TestClient
+from flpit.stoop.testing import TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def example():
     module = importlib.import_module("examples.todo_app")
     module = importlib.reload(module)  # fresh app and container per test
-    with TestClient(module.app) as client:
+    with TestServer(module.app) as test_server:
+        client = test_server.create_client()
         yield module, client
 
 

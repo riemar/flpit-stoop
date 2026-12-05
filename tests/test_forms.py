@@ -21,7 +21,7 @@ from flpit.stoop.forms import (
     parse_multipart,
     parse_urlencoded,
 )
-from flpit.stoop.testing import TestClient
+from flpit.stoop.testing import TestServer
 
 # -- parser ---------------------------------------------------------------------------
 
@@ -200,7 +200,7 @@ def test_a_boundary_outside_rfc_2046_is_400(boundary):
 @pytest.mark.parametrize("name", ['a"b', "a\\b", 'x"; filename="evil.txt', "a\\", "ä \\ \"ü\""])
 def test_encode_multipart_round_trips_quotes_and_backslashes(name):
     # Found by fuzzing: names and filenames went into the part headers unescaped, so a quote ended the parameter
-    # (TestClient builds its multipart bodies with encode_multipart).
+    # (TestServerClient builds its multipart bodies with encode_multipart).
     body, content_type = encode_multipart({name: "v"}, {"f": (name, b"data")})
     form = parse_form(body, content_type)
     assert form[name] == "v"
@@ -263,7 +263,8 @@ def client():
         form: FormData = await request.form()
         return {"keys": form.keys()}
 
-    with TestClient(app) as c:
+    with TestServer(app) as test_server:
+        c = test_server.create_client()
         yield c
 
 

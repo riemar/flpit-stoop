@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Annotated
 
 from flpit.stoop import Header, Query, Router, Stoop
-from flpit.stoop.testing import TestClient
+from flpit.stoop.testing import TestServer
 
 
 @dataclass
@@ -48,7 +48,8 @@ def make_app() -> Stoop:
 
 
 def test_openapi_document():
-    with TestClient(make_app()) as client:
+    with TestServer(make_app()) as test_server:
+        client = test_server.create_client()
         response = client.get("/openapi.json")
         assert response.status_code == 200
         doc = response.json()
@@ -92,14 +93,16 @@ def test_openapi_document():
 
 
 def test_swagger_ui_page_and_disabling():
-    with TestClient(make_app()) as client:
+    with TestServer(make_app()) as test_server:
+        client = test_server.create_client()
         response = client.get("/docs")
         assert response.status_code == 200
         assert response.headers["content-type"] == "text/html; charset=utf-8"
         assert "swagger-ui" in response.text and '"/openapi.json"' in response.text
 
     app = Stoop(openapi_url=None)
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/openapi.json").status_code == 404
         assert client.get("/docs").status_code == 404
 

@@ -63,7 +63,7 @@ and .NET-style infrastructure (DI, cancellation tokens, problem details, hosted 
 
 ## Testing Invariants
 
-- Every feature is tested in-process (`TestClient`), and over real sockets against **both** hosts (direct and
+- Every feature is tested in-process (`TestServer`), and over real sockets against **both** hosts (direct and
   RSGI) whenever the behavior touches I/O: bodies, streaming, disconnects, websockets.
 - The suite MUST pass on Python 3.13 (GIL) and 3.14t (free-threaded).
 - Tests verify observable behavior, including execution behavior:

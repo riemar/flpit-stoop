@@ -14,7 +14,7 @@ from flpit.task import CancellationToken, Task, asyncio_task
 from flpit import asyncio_bridge
 from flpit.stoop import ServiceCollection, Stoop
 from flpit.stoop.di import Lifetime, ScopeValidationError
-from flpit.stoop.testing import TestClient
+from flpit.stoop.testing import TestServer
 
 BACKENDS = ["strands", "threads"] if hasattr(select, "epoll") else ["threads"]
 
@@ -182,7 +182,8 @@ def test_handlers_under_parallel_load_and_loop_parameters() -> None:
     async def direct_route(name: str) -> dict[str, str]:
         return {"url": await direct(name)}
 
-    with TestClient(app) as client, ThreadPoolExecutor(16) as pool:
+    with TestServer(app) as test_server, ThreadPoolExecutor(16) as pool:
+        client = test_server.create_client()
         urls = list(pool.map(lambda i: client.get(f"/repo/{i}").json()["url"], range(200)))
         assert urls == [f"https://api.example/repos/{i}" for i in range(200)]
         assert client.get("/direct/d").json() == {"url": "https://api.example/direct/d"}
@@ -215,7 +216,8 @@ def test_a_client_disconnect_cancels_the_asyncio_side() -> None:
     async def slow(api: SlowApi, token: CancellationToken) -> dict[str, str]:
         return {"result": await api.slow(token)}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         call = client.start("GET", "/slow")
         time.sleep(0.05)
         assert not call.done

@@ -27,7 +27,7 @@ from flpit.stoop import (
     Stoop,
     StreamingResponse,
 )
-from flpit.stoop.testing import TestClient
+from flpit.stoop.testing import TestServer
 
 
 @dataclass
@@ -78,7 +78,8 @@ def test_return_values_become_json_responses():
     async def created() -> Item:
         return Item(9, "new")
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/dc").json() == {"itemId": 1, "name": "a"}
         assert client.get("/list").json() == [{"itemId": 1, "name": "a"}, {"itemId": 2, "name": "b"}]
         assert client.get("/untyped").json() == [{"itemId": 3, "name": "c"}]
@@ -126,7 +127,8 @@ def test_response_objects_and_results_helpers(tmp_path):
         response.set_header("X-Brew", "yes")
         return response
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.get("/text")
         assert (response.status_code, response.text, response.headers["content-type"], response.headers["x-a"]) == (
             200, "hi", "text/plain; charset=utf-8", "1")
@@ -150,7 +152,8 @@ def test_head_uses_get_route():
     def x():
         return {"a": 1}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.head("/x").status_code == 200
 
 
@@ -167,7 +170,8 @@ def test_http_exception_and_unhandled_errors(caplog):
     async def boom():
         raise RuntimeError("kaboom")
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.get("/teapot")
         assert response.status_code == 418
         assert response.headers["x-kind"] == "tea"
@@ -186,7 +190,8 @@ def test_debug_mode_includes_traceback():
     def boom():
         raise ValueError("secret")
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert "ValueError: secret" in client.get("/boom").json()["detail"]
 
 
@@ -216,7 +221,8 @@ def test_custom_exception_handlers_sync_and_async():
     def raise_missing():
         raise KeyError("widget")
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.get("/domain")
         assert response.status_code == 409 and response.json()["detail"] == "conflict!"
         response = client.get("/missing")
@@ -249,7 +255,8 @@ def test_middleware_order_app_group_and_route():
 
     app.include_router(group)
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.get("/g/x")
         assert calls == ["outer>", "inner>", "group>", "route>", "endpoint", "<route", "<group", "<inner", "<outer"]
         assert all(response.headers[f"x-{n}"] == "1" for n in ("outer", "inner", "group", "route"))
@@ -274,7 +281,8 @@ def test_middleware_can_short_circuit_and_see_errors():
     def secret():
         raise HTTPException(403)
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/secret").status_code == 401
         response = client.get("/secret", headers={"Authorization": "Bearer ok"})
         assert response.status_code == 403 and response.headers["x-user"] == "ok"
@@ -301,7 +309,8 @@ def test_class_middleware_gets_constructor_injection():
     def root():
         return {}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/").headers["x-env"] == "test"
 
 
@@ -314,7 +323,8 @@ def test_cors_preflight_and_simple_requests():
     def data():
         return {}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.options("/data", headers={"Origin": "https://a.example",
                                                     "Access-Control-Request-Method": "GET",
                                                     "Access-Control-Request-Headers": "x-custom"})
@@ -339,7 +349,8 @@ def test_server_timing_header():
     def root():
         return {}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/").headers["server-timing"].startswith("app;dur=")
 
 
@@ -354,7 +365,8 @@ def test_concurrency_limiter_rejects_when_saturated():
             await Task.delay(0.005)
         return {"ok": True}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         first = client.start("GET", "/work")
         time.sleep(0.05)
         second = client.get("/work")
@@ -389,7 +401,8 @@ def test_client_disconnect_cancels_token_cooperatively():
             time.sleep(0.005)
         return {"stopped": False}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         call = client.start("GET", "/slow")
         time.sleep(0.05)
         assert not call.done
@@ -414,7 +427,8 @@ def test_request_aborted_is_lazy():
         seen["armed"] = request._cts is not None
         return {}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         client.get("/plain")
     assert seen["armed"] is False
 
@@ -441,7 +455,8 @@ def test_route_timeout_returns_504_and_cancels():
     def fast():
         return {"ok": True}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         started = time.perf_counter()
         response = client.get("/slow")
         assert response.status_code == 504
@@ -458,7 +473,8 @@ def test_group_and_default_timeouts_apply():
     async def slow(token: CancellationToken):
         await Task.delay(5, token=token)
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/slow").status_code == 504
 
 
@@ -484,7 +500,8 @@ def test_streaming_from_sync_async_and_async_flpit():
         query = AsyncFlpIt.range(0, 10).where(lambda x: x % 3 == 0).select(lambda x: f"[{x}]")
         return Results.stream(query, media_type="text/plain")
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.get("/sync")
         assert response.text == "0,1,2,3,4," and response.chunks == [b"0,", b"1,", b"2,", b"3,", b"4,"]
         assert response.headers["content-type"] == "text/plain"
@@ -511,7 +528,8 @@ def test_streaming_stops_when_client_disconnects():
                 finalised.set()
         return StreamingResponse(ticks(), media_type="text/plain")
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         call = client.start("GET", "/forever")
         assert wait_for(lambda: len(produced) > 3)
         call.disconnect()
@@ -531,7 +549,8 @@ def test_server_sent_events():
             "plain", ServerSentEvent({"a": 1}, event="update", id="7"), Item(1, "x"), "multi\nline",
         ])
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.get("/events")
         assert response.headers["content-type"] == "text/event-stream"
         assert response.headers["cache-control"] == "no-cache"
@@ -555,7 +574,8 @@ def test_request_body_streaming():
             chunks += 1
         return {"total": total, "chunks": chunks}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.post("/upload", content=b"x" * 10000).json() == {"total": 10000, "chunks": 3}
 
 
@@ -586,7 +606,8 @@ def test_request_scope_is_disposed_after_response():
     async def async_(repo: Repo):
         return {"ok": True}
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/sync").json() == {"same": True}
         assert log == ["open", "close"]
         client.get("/async")
@@ -655,7 +676,8 @@ def test_health_checks():
     app.add_health_check("queue", queue_check)
     app.map_health_checks("/healthz")
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.get("/healthz")
         body = response.json()
         assert response.status_code == 200 and body["status"] == "Degraded"
@@ -674,7 +696,8 @@ def test_flp_queries_work_inside_handlers():
         items = [Item(i, f"item{i}") for i in range(10)]
         return flp.it(items).order_by_descending(lambda i: i.item_id).take(n).to_list()
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         assert client.get("/top?n=2").json() == [{"itemId": 9, "name": "item9"}, {"itemId": 8, "name": "item8"}]
 
 
@@ -697,7 +720,8 @@ def test_problem_type_is_about_blank_for_codes_rfc9110_does_not_define(status):
 
 
 def test_not_found_problem_has_the_rfc9110_type():
-    with TestClient(Stoop()) as client:
+    with TestServer(Stoop()) as test_server:
+        client = test_server.create_client()
         response = client.get("/missing")
     assert response.status_code == 404
     assert response.json()["type"] == "https://tools.ietf.org/html/rfc9110#section-15.5.5"
@@ -720,7 +744,8 @@ def test_file_response_filename_cannot_break_out_of_the_header(tmp_path, filenam
     def file(name: str):
         return FileResponse(target, filename=name)
 
-    with TestClient(app) as client:
+    with TestServer(app) as test_server:
+        client = test_server.create_client()
         response = client.get("/file", params={"name": filename})
     assert response.headers["content-disposition"] == header
     assert "set-cookie" not in response.headers

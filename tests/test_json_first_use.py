@@ -15,7 +15,7 @@ import pytest
 LOAD = textwrap.dedent("""
     import dataclasses, sys, threading
     from flpit.stoop import Stoop
-    from flpit.stoop.testing import TestClient
+    from flpit.stoop.testing import TestServer
 
     rounds, threads = int(sys.argv[1]), int(sys.argv[2])
     body = b'{"itemId": 7, "name": "echo", "tags": ["t"]}'
@@ -29,7 +29,8 @@ LOAD = textwrap.dedent("""
         echo.__annotations__ = {"item": Item}
         app.post("/echo")(echo)
 
-        with TestClient(app) as client:
+        with TestServer(app) as test_server:
+            client = test_server.create_client()
             start = threading.Barrier(threads)
             statuses = []
 
