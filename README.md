@@ -212,7 +212,23 @@ p99 latency was 2.5–4.9 ms for flpit-stoop and 10–45 ms for FastAPI. For rea
 * **flpit.json** handles dataclasses only, and by default leaves out fields that equal their default value (`JsonDefaultHandling.exclude`). Set `json_options=JsonSerializerOptions(default_handling=JsonDefaultHandling.include)` to include them.
 * **WebSocket close on the RSGI host.** On the RSGI fallback host (`--host-mode rsgi`), the server's WebSocket close frame isn't sent; the client finishes when its own close timeout expires. Plain Granian RSGI apps show the same with uvloop. The direct host isn't affected.
 * Endpoints whose annotations refer to classes defined *inside a function*, combined with `from __future__ import annotations`, cannot be resolved. This is the same limitation FastAPI has.
-* **No asyncio in handlers.** The direct host runs no asyncio event loop, so asyncio-based libraries (asyncpg, httpx's async client, redis.asyncio, aiohttp, ...) fail inside handlers with "no running event loop". Use sync handlers with sync libraries: they run on pool workers, in parallel on free-threaded Python. `async def` handlers can await flpit primitives (`Task.delay`, `TaskCompletionSource`, ...). A bridge is planned.
+* **asyncio libraries in handlers.** The direct host runs no asyncio event loop, so asyncio-based libraries (asyncpg, httpx's async client, redis.asyncio, aiohttp, ...) can't be called directly in a handler ("no running event loop"). Wrap them in flpit's `@asyncio_task` (`flpit.asyncio_bridge`, provisional in flpit 0.5): each call runs on one of flpit's shared asyncio loops and returns a `Task`, which an `async def` handler awaits and a sync handler reads with `.result()`. Loop-bound clients (an `httpx.AsyncClient`, an asyncpg pool) are kept one per loop with `provide()` and taken as a `Loop[T]` parameter. Where a library has a sync client, prefer it: sync handlers run on pool workers, in parallel on free-threaded Python.
+
+  ```python
+  import httpx
+  from flpit.asyncio_bridge import Loop, provide
+  from flpit.task import asyncio_task
+
+  provide(httpx.AsyncClient, httpx.AsyncClient)
+
+  @asyncio_task
+  async def fetch(url: str, client: Loop[httpx.AsyncClient]) -> int:
+      return (await client.get(url)).status_code
+
+  @app.get("/status")
+  async def status() -> dict:
+      return {"upstream": await fetch("https://example.com")}
+  ```
 * Sync endpoints run on pool workers. Long blocking calls make the pool inject threads, as in .NET.
 
 ## Development
