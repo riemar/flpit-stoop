@@ -1,5 +1,6 @@
 import abc
 import threading
+import time
 from typing import Annotated, Protocol, runtime_checkable
 
 import pytest
@@ -493,6 +494,9 @@ def test_singleton_created_once_under_concurrency():
     class Slow:
         def __init__(self) -> None:
             created.append(self)
+            # Stay in the constructor long enough that all 16 threads are inside resolution together: without the
+            # lock (or without its re-check) every one of them creates its own instance, every run.
+            time.sleep(0.05)
 
     sp = provider_with(lambda s: s.add_singleton(Slow))
     barrier = threading.Barrier(16)

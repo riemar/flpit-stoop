@@ -55,3 +55,27 @@ def test_concurrent_first_requests_for_a_body_type_do_not_crash() -> None:
                           capture_output=True, text=True, timeout=280)
     assert done.returncode == 0, f"exit {done.returncode}\n{done.stderr[-3000:]}"
     assert done.stdout.strip() == "ok"
+
+
+def test_body_types_are_prepared_before_the_first_request():
+    """The protection itself, deterministically: after startup, before any request, msgspec has already built its
+    information for the body type and every type in it. ``__msgspec_cache__`` is where msgspec 0.22 keeps it (an
+    internal: if msgspec renames it, this test fails rather than passing wrongly)."""
+    import dataclasses
+
+    from flpit.stoop import Stoop
+    from flpit.stoop.testing import TestServer
+
+    Inner = dataclasses.make_dataclass("Inner", [("value", int)])
+    Item = dataclasses.make_dataclass("Item", [("item_id", int), ("parts", list[Inner])])
+    app = Stoop(openapi_url=None)
+
+    def echo(item):
+        return {"id": item.item_id}
+    echo.__annotations__ = {"item": Item}
+    app.post("/echo")(echo)
+
+    assert "__msgspec_cache__" not in Item.__dict__
+    with TestServer(app):
+        assert "__msgspec_cache__" in Item.__dict__
+        assert "__msgspec_cache__" in Inner.__dict__
