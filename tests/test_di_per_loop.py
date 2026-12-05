@@ -222,7 +222,7 @@ def test_a_client_disconnect_cancels_the_asyncio_side() -> None:
         time.sleep(0.05)
         assert not call.done
         call.disconnect()
-        assert call.wait().status_code == 499
+        assert test_server.wait_idle()
         api = app.services.get(SlowApi)
         deadline = time.monotonic() + 5
         while not api.events and time.monotonic() < deadline:

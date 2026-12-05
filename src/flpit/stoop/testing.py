@@ -7,11 +7,12 @@ flpit runtime, no sockets. Requests reach the app as Granian delivers them (the 
         assert response.json() == {...}
 
 Requests can be started without waiting and the client "disconnected" to test
-cooperative cancellation::
+cooperative cancellation. A client that hung up gets nothing; check the server instead::
 
     call = client.start("GET", "/slow")
     call.disconnect()
-    call.wait()
+    assert server.wait_idle()   # the request has finished on the server
+    assert observed == ["cancelled"]   # what the app recorded
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from typing import Any
 from urllib.parse import unquote, urlencode, urlsplit
 
 import msgspec
-from flpit.task import Task
+from flpit.task import OperationCanceledError, Task
 
 from ._io import DIRECT
 from .app import Stoop
@@ -250,16 +251,22 @@ class TestResponse:
 
 
 class PendingCall:
-    """A request in flight; ``disconnect()`` simulates the client going away."""
+    """A request in flight, seen from the client. ``disconnect()`` hangs up: from then on the client gets nothing,
+    as with a real connection (``wait()`` raises, ``done`` stays False). What the server did after that is checked
+    on the server side: signals from the app, and ``TestServer.wait_idle()`` for when it has finished."""
 
     def __init__(self, task: Task[Any], proto: _Proto) -> None:
         self.task = task
         self.proto = proto
+        self.disconnected = False
 
     def disconnect(self) -> None:
+        self.disconnected = True
         self.proto._disconnect()
 
     def wait(self, timeout: float = 10.0) -> TestResponse:
+        if self.disconnected:
+            raise OperationCanceledError("the client disconnected; a client that hung up gets no response")
         if not self.task.wait(timeout):
             raise TimeoutError("request did not complete in time")
         self.task.result()
@@ -267,7 +274,8 @@ class PendingCall:
 
     @property
     def done(self) -> bool:
-        return self.task.done()
+        """Whether the response has arrived; never, once the client has disconnected."""
+        return not self.disconnected and self.task.done()
 
 
 class TestServer:
@@ -278,6 +286,8 @@ class TestServer:
 
     def __init__(self, app: Stoop) -> None:
         self.app = app
+        self._requests: list[Task[Any]] = []
+        self._requests_lock = threading.Lock()
 
     def __enter__(self) -> TestServer:
         self.app.startup()
@@ -288,7 +298,19 @@ class TestServer:
 
     def create_client(self, headers: Mapping[str, str] | None = None) -> TestServerClient:
         """A client for this server (``TestServer.CreateClient()``); ``headers`` go with every request."""
-        return TestServerClient(self.app, headers)
+        return TestServerClient(self, headers)
+
+    def wait_idle(self, timeout: float = 10.0) -> bool:
+        """Wait until every request sent to this server has finished on the server, whether or not its client is
+        still connected. False if that took longer than ``timeout``."""
+        with self._requests_lock:
+            pending = [task for task in self._requests if not task.done()]
+            self._requests = pending
+        return all(task.wait(timeout) for task in pending)
+
+    def _track(self, task: Task[Any]) -> None:
+        with self._requests_lock:
+            self._requests.append(task)
 
 
 class TestServerClient:
@@ -296,8 +318,9 @@ class TestServerClient:
 
     __test__ = False
 
-    def __init__(self, app: Stoop, base_headers: Mapping[str, str] | None = None) -> None:
-        self.app = app
+    def __init__(self, server: TestServer, base_headers: Mapping[str, str] | None = None) -> None:
+        self.server = server
+        self.app = server.app
         self.base_headers = dict(base_headers or {})
 
     def start(
@@ -339,6 +362,7 @@ class TestServerClient:
         scope = _Scope(method.upper(), unquote(parts.path or "/", errors="replace"), query, header_items)
         proto = _Proto(body)
         task = Task.run(self.app._entry, scope, proto, DIRECT)
+        self.server._track(task)
         return PendingCall(task, proto)
 
     def request(self, method: str, url: str, *, timeout: float = 10.0, **kwargs: Any) -> TestResponse:

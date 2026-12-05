@@ -41,16 +41,20 @@ def test_todo_crud_through_decorated_and_intercepted_repository(example):
     assert isinstance(repo._target.inner, module.InMemoryTodoRepository)
 
 
-def test_report_is_cancelled_by_disconnect(example):
+def test_report_is_cancelled_by_disconnect(example, monkeypatch):
     module, client = example
     for i in range(50):
         client.post("/todos", json={"title": f"t{i}"})
+    # The report reads the todos once to walk them and once more for its result. Count the reads: a report that
+    # stopped at the disconnect never gets to the second one.
+    reads = []
+    real_all = module.InMemoryTodoRepository.all
+    monkeypatch.setattr(module.InMemoryTodoRepository, "all", lambda self: reads.append(1) or real_all(self))
     call = client.start("GET", "/todos/report")
     time.sleep(0.05)
     call.disconnect()
-    started = time.perf_counter()
-    assert call.wait().status_code == 499
-    assert time.perf_counter() - started < 0.3
+    assert client.server.wait_idle()
+    assert len(reads) == 1
 
 
 def test_events_health_openapi(example):

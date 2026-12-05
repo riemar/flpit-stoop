@@ -407,14 +407,13 @@ def test_client_disconnect_cancels_token_cooperatively():
         time.sleep(0.05)
         assert not call.done
         call.disconnect()
-        response = call.wait()
-        assert response.status_code == 499
+        assert test_server.wait_idle()  # the client gets nothing now; the server side tells what happened
         assert observed == ["cancelled"]
 
         call = client.start("GET", "/polling")
         time.sleep(0.05)
         call.disconnect()
-        assert call.wait().json() == {"stopped": True}
+        assert test_server.wait_idle()
         assert observed[-1] == "stopped polling"
 
 
@@ -533,7 +532,7 @@ def test_streaming_stops_when_client_disconnects():
         call = client.start("GET", "/forever")
         assert wait_for(lambda: len(produced) > 3)
         call.disconnect()
-        call.wait()
+        assert test_server.wait_idle()
         assert finalised.wait(2)
         count = len(produced)
         time.sleep(0.05)
