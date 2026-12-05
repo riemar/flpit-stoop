@@ -76,16 +76,12 @@ and .NET-style infrastructure (DI, cancellation tokens, problem details, hosted 
 
 Rules for every test (riemar, 2026-12-05):
 
-1. After a disconnect, the client is never a witness: no status, no body. What the server did is checked on the
-   server side (signals from the test app, `TestServer.wait_idle()`).
-2. Test aids don't belong in production code. `flpit.stoop.testing` doesn't count as production code.
-3. Only what's meaningful and properly testable gets tested. Where a property can't be tested properly (a race
-   inside a library, proving an absence, someone else's behaviour), write down why it holds instead of adding a
-   test that only looks like proof.
-4. `TestServer` behaves like the real server (Granian). Where it can't, the difference is documented and covered by
-   a test over a real socket.
-5. Every test MUST fail when the behaviour it names is removed. Check new tests by breaking that behaviour.
-6. Signals, not stopwatches: wall-clock times are only generous limits against hangs, never proof of a behaviour.
+1. After a disconnect, the client is never a witness.
+2. Test aids don't belong in production code; `flpit.stoop.testing` doesn't count.
+3. Only what's meaningful and properly testable gets tested.
+4. `TestServer` behaves like Granian; differences are documented and tested over a real socket.
+5. Every test must fail when the behaviour it names is removed.
+6. Signals, not stopwatches.
 
 ---
 
