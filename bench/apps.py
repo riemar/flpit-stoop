@@ -47,7 +47,7 @@ class Message:
 
 
 def stoop_app() -> Stoop:
-    app = Stoop(openapi_url=None)
+    app = Stoop()
 
     @app.get("/plaintext")
     def plaintext():
@@ -105,7 +105,6 @@ def stoop_app() -> Stoop:
 
 def fastapi_app():
     import asyncio
-    import weakref
 
     from fastapi import FastAPI
     from fastapi.responses import PlainTextResponse as FPlain
@@ -115,7 +114,7 @@ def fastapi_app():
         message_id: int
         text: str
 
-    app = FastAPI(openapi_url=None)
+    app = FastAPI()
 
     @app.get("/plaintext", response_class=FPlain)
     def plaintext():
@@ -138,12 +137,7 @@ def fastapi_app():
         return FMessage(message_id=item_id, text=q * limit)
 
     blocking_pool = BlockingRedisPool()
-    # asyncio streams belong to the event loop that opened them, so each loop keeps its own
-    # connections. That matters on free-threaded Python, where Granian's workers are threads of
-    # one process, each with its own loop; uvicorn's workers are separate processes.
-    streams_by_loop: weakref.WeakKeyDictionary[
-        asyncio.AbstractEventLoop, list[tuple[asyncio.StreamReader, asyncio.StreamWriter]]
-    ] = weakref.WeakKeyDictionary()
+    streams: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
 
     @app.get("/redis/sync")
     def redis_sync() -> FMessage:
@@ -152,16 +146,10 @@ def fastapi_app():
 
     @app.get("/redis/async")
     async def redis_async() -> FMessage:
-        # asyncio streams; the event loop serves other requests while the reply is on its way.
-        loop = asyncio.get_running_loop()
-        streams = streams_by_loop.get(loop)
-        if streams is None:
-            streams = streams_by_loop[loop] = []
         if streams:
             reader, writer = streams.pop()
         else:
             reader, writer = await asyncio.open_connection(REDIS_HOST, int(REDIS_PORT))
-            writer.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         writer.write(PING)
         reply = await reader.readuntil(b"\r\n")
         streams.append((reader, writer))
