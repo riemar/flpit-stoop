@@ -2,10 +2,10 @@
 import time
 
 import pytest
+from flpit.task import CancellationToken, OperationCanceledError, Task
 
 from flpit.stoop import Stoop
 from flpit.stoop.testing import TestServer
-from flpit.task import CancellationToken, OperationCanceledError, Task
 
 
 def test_a_client_that_hung_up_gets_no_response():
