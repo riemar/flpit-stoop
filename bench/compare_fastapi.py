@@ -1,5 +1,9 @@
-"""flpit-stoop vs. standard FastAPI (fastapi[standard]: uvicorn + uvloop + httptools), FastAPI on Granian,
-and ASP.NET Core on Kestrel in a container (--servers ...,kestrel; needs Docker).
+"""flpit-stoop vs. standard FastAPI (fastapi[standard]: uvicorn + uvloop + httptools) and ASP.NET Core on
+Kestrel in a container (--servers ...,kestrel; needs Docker).
+
+FastAPI on Granian is left out: on free-threaded Python, Granian runs its workers as threads of one process,
+each with its own asyncio event loop. An asyncio connection belongs to the loop that opened it, so a normal
+FastAPI app that shares one client fails there with more than one worker ("attached to a different loop").
 
     uv run --group bench python bench/compare_fastapi.py                 # auto-detects oha / wrk
     uv run --group bench python bench/compare_fastapi.py --server-cpus 0-3 --client-cpus 4-7
@@ -189,11 +193,6 @@ def server_command(kind: str, port: int, args: argparse.Namespace) -> list[str]:
                 f"backlog=4096).serve_forever()")
         return [*_pin(args.server_cpus), py, "-c", code]
     workers = args.workers if kind.endswith("workers") else 1
-    if kind.startswith("FastAPI + granian"):
-        # Same server as flpit-stoop, standard ASGI interface (event loop: uvloop if installed).
-        return [*_pin(args.server_cpus), py, "-m", "granian", "--interface", "asgi", "--port", str(port),
-                "--workers", str(workers), "--log-level", "warning", "--no-access-log", "--backlog", "4096",
-                "apps:fastapi"]
     return [*_pin(args.server_cpus), py, "-m", "uvicorn", "apps:fastapi", "--port", str(port),
             "--workers", str(workers), "--log-level", "warning", "--no-access-log", "--backlog", "4096"]
 
@@ -225,8 +224,8 @@ def main() -> None:
     parser.add_argument("--endpoints", default=",".join(ENDPOINTS),
                         help="comma-separated subset; add redis-sync,redis-async to measure one Redis "
                              "round trip per request (needs Redis, see bench/README.md)")
-    parser.add_argument("--servers", default="stoop,uvicorn,granian",
-                        help="comma-separated subset of stoop, uvicorn, granian (FastAPI on each), and kestrel "
+    parser.add_argument("--servers", default="stoop,uvicorn",
+                        help="comma-separated subset of stoop, uvicorn (FastAPI), and kestrel "
                              "(ASP.NET Core in a container, needs Docker)")
     parser.add_argument("--output", help="also write the raw results as JSON to this file")
     args = parser.parse_args()
@@ -253,12 +252,12 @@ def main() -> None:
     print(f"python {sys.version.split()[0]} (gil={'on' if gil else 'off'}), cpus={os.cpu_count()}, "
           f"server cpus={args.server_cpus or 'all'}, client cpus={args.client_cpus or 'all'}")
     print(f"flpit-stoop on granian {granian.__version__} (runtime threads {args.runtime_threads}) | "
-          f"fastapi {fastapi.__version__} on uvicorn {uvicorn.__version__} or granian | load: {tool}, "
+          f"fastapi {fastapi.__version__} on uvicorn {uvicorn.__version__} | load: {tool}, "
           f"{args.connections} connections, {args.duration}s x {args.rounds} rounds")
 
     servers = set(args.servers.split(","))
     kinds = ["flpit-stoop"] if "stoop" in servers else []
-    for server in ("uvicorn", "granian"):
+    for server in ("uvicorn",):
         if server in servers:
             kinds.append(f"FastAPI + {server}")
             if args.workers > 1:

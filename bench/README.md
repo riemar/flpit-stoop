@@ -48,10 +48,12 @@ The servers get 4 cores and `oha` gets the other 4. The script then compares:
 - **FastAPI + uvicorn:** one worker, the `fastapi run` default.
 - **FastAPI + uvicorn, 4 workers:** one process per server core. This is the usual way to use more than one core
   on the GIL build, and the fair comparison for flpit-stoop's multi-threaded single process.
-- **FastAPI + granian, 1 and 4 workers:** FastAPI on the same server as flpit-stoop, through Granian's standard
-  ASGI interface. This separates what the server contributes from what the framework and asyncio cost.
 
-`--servers stoop,uvicorn,granian` picks a subset, for example `--servers stoop,granian`.
+FastAPI on Granian is left out. On free-threaded Python, Granian runs its workers as threads of one process, each
+with its own asyncio event loop. An asyncio connection belongs to the loop that opened it, so a normal FastAPI app
+that shares one client fails there with more than one worker ("attached to a different loop").
+
+`--servers stoop,uvicorn,kestrel` picks a subset, for example `--servers stoop,uvicorn`.
 
 Each cell is the median of 3 runs of 10 s with 64 connections (`--rounds`, `--duration`, `--connections`). The
 script prints requests per second and p50/p99 latency as Markdown tables, warns about any non-200 responses, and
@@ -74,9 +76,9 @@ docker stop bench-redis
 ```
 
 `BENCH_REDIS=host:port` points the servers at another Redis (default `127.0.0.1:6379`); the script checks that it
-answers before it starts. FastAPI keeps one set of connections per event loop, because asyncio streams belong to
-the loop that opened them (on free-threaded Python, Granian's workers are threads of one process, each with its
-own loop). flpit-stoop's non-blocking sockets belong to no loop, so all its workers share one pool.
+answers before it starts. FastAPI keeps one pool of asyncio streams, as a normal app would; uvicorn's workers are
+separate processes, each with its own pool. flpit-stoop's non-blocking sockets belong to no loop, so all its
+workers share one pool.
 
 ## ASP.NET Core on Kestrel
 
