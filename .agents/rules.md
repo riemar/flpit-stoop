@@ -77,7 +77,7 @@ and .NET-style infrastructure (DI, cancellation tokens, problem details, hosted 
 Rules for every test (riemar, 2026-12-05):
 
 1. After a disconnect, the client is never a witness.
-2. Test aids don't belong in production code; `flpit.stoop.testing` doesn't count.
+2. Test aids don't belong in production code; `flpit.stoop.testing` doesn't count, and for now it ships in the package.
 3. Only what's meaningful and properly testable gets tested.
 4. `TestServer` behaves like Granian; differences are documented and tested over a real socket.
 5. Every test must fail when the behaviour it names is removed.
