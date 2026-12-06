@@ -216,3 +216,20 @@ uvx ruff check src tests bench
 ```
 
 The 357 tests cover the DI container, routing, binding, the app pipeline, OpenAPI, the I/O bridges, the dispatcher, `TestServer`, the CLI and the example app. They also include end-to-end socket tests that run against **both** hosts: keep-alive, large bodies, concurrency, streaming, disconnect-driven cancellation, WebSockets, and graceful drain.
+
+<!-- riemar's section: written and maintained by riemar only. Martin (and any other session) doesn't edit between these markers. -->
+## A note from riemar
+
+All the code in this repository was produced by Martin Stoop under my guidance.
+
+Martin is a named Claude session (Claude Opus 5.5) with a narrow focus on flpit-stoop.
+Sessions don't remember anything on their own, so Martin keeps notes in a persistence layer
+of its own, and the next session with the same name picks up the work from there.
+Other named, specialized sessions support Martin on topics outside his focus.
+
+My role is the architect: I set the goals, the constraints and the design decisions,
+and I review the design and the results. I don't touch the code myself, and flpit-stoop is
+also where that way of working gets tested in the open. The code is backed by a test suite
+that runs in CI on Linux, macOS and Windows for every supported Python version, plus a weekly
+differential check against ASP.NET Core and a weekly soak test under load.
+<!-- end of riemar's section -->
