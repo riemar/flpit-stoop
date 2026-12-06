@@ -33,4 +33,4 @@ python examples/side_by_side/check.py http://127.0.0.1:8000
 
 ## Speed
 
-One run of `bench/compare_fastapi.py --servers stoop,kestrel` (4 server cores, Python 3.14t, Kestrel in the script's container), plaintext endpoint: stoop about 113,000 req/s, ASP.NET Core on Kestrel about 217,000. Against FastAPI on uvicorn (main README, 2-vCPU sandbox): stoop is about 2× faster on `async def` endpoints and 5–11× on sync ones, depending on the endpoint and on Python 3.13 or 3.14t. The bench apps are in `bench/`; rerun them on your own hardware before quoting them.
+One run of `bench/compare_fastapi.py --servers stoop,kestrel` (4 server cores, Python 3.14t, Kestrel in the script's container), plaintext endpoint: stoop about 113,000 req/s, ASP.NET Core on Kestrel about 217,000. Against FastAPI on uvicorn with one Redis round trip per request (main README, 8 CPUs, Python 3.14t): stoop is 1.7× faster on `async def` endpoints and 5.7× on sync ones, against FastAPI with 3 workers. The bench apps are in `bench/`; rerun them on your own hardware before quoting them.

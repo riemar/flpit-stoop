@@ -40,6 +40,70 @@ uv run stoop run myapp:app --host-mode rsgi            # Granian's standard embe
 uv run granian --interface rsgi myapp:app              # stock Granian CLI works too
 ```
 
+## The same app, three times
+
+[`examples/side_by_side`](examples/side_by_side) has one small orders API written three times, each the way that framework is normally used, and one check script that all three pass. The endpoint that prices an order, with its services:
+
+```csharp
+// ASP.NET Core minimal APIs
+builder.Services.AddSingleton<OrderStore>();
+builder.Services.AddSingleton<PriceList>();
+
+app.MapGet("/orders/{orderId:int}/total",
+    async (int orderId, OrderStore store, PriceList prices, CancellationToken token) =>
+    {
+        if (store.Get(orderId) is not { } order)
+            return Results.Problem(statusCode: 404, detail: $"order {orderId} not found");
+        await Task.Delay(20, token);  // stands in for a call to a pricing service; cancelled if the client leaves
+        return Results.Ok(new { id = order.Id, total = order.Lines.Sum(l => l.Quantity * prices.Price(l.Sku)) });
+    });
+```
+
+```python
+# flpit-stoop
+services = ServiceCollection()
+services.add_singleton(OrderStore)
+services.add_singleton(PriceList)
+
+@app.get("/orders/{order_id:int}/total")
+async def order_total(order_id: int, store: OrderStore, prices: PriceList, token: CancellationToken) -> dict:
+    order = store.get(order_id)
+    if order is None:
+        raise HTTPException(404, f"order {order_id} not found")
+    await Task.delay(0.02, token=token)  # stands in for a call to a pricing service; cancelled if the client leaves
+    return {"id": order.id, "total": sum(line.quantity * prices.price(line.sku) for line in order.lines)}
+```
+
+```python
+# FastAPI
+@lru_cache
+def order_store() -> OrderStore:
+    return OrderStore()
+
+@lru_cache
+def price_list() -> PriceList:
+    return PriceList()
+
+Store = Annotated[OrderStore, Depends(order_store)]
+Prices = Annotated[PriceList, Depends(price_list)]
+
+@app.get("/orders/{order_id}/total")
+async def order_total(order_id: int, store: Store, prices: Prices) -> dict:
+    order = store.get(order_id)
+    if order is None:
+        raise HTTPException(404, f"order {order_id} not found")
+    # No cancellation token: to notice the client leaving, poll `await request.is_disconnected()` yourself.
+    await asyncio.sleep(0.02)
+    return {"id": order.id, "total": sum(line.quantity * prices.price(line.sku) for line in order.lines)}
+```
+
+- **Services:** ASP.NET Core and stoop register them in a container and the endpoint asks for the type. FastAPI has no container; a singleton is a cached dependency function.
+- **Cancellation:** ASP.NET Core and stoop pass a `CancellationToken` that fires when the client goes away. FastAPI has none.
+- **Route constraints:** `{orderId:int}` and `{order_id:int}` make `/orders/abc` a 404 in ASP.NET Core and stoop; FastAPI matches the path first and answers 422.
+- **Where the code runs:** ASP.NET Core and stoop run every endpoint on a thread pool, in parallel. FastAPI runs `async def` endpoints on one event loop.
+
+The [example's README](examples/side_by_side/README.md) covers validation and middleware too, and how to run all three.
+
 ## How it runs
 
 ```
