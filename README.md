@@ -1,6 +1,6 @@
 # flpit-stoop
 
-A FastAPI-style web framework that runs on the [flpit](https://pypi.org/project/flpit/) Task runtime and is served by [Granian](https://github.com/emmett-framework/granian), using Kestrel's execution model: **one process, no asyncio event loop in the request path**.
+A web framework in the style of ASP.NET Core's minimal APIs, with ASP.NET Core's execution model: it runs on the [flpit](https://pypi.org/project/flpit/) Task runtime and is served by [Granian](https://github.com/emmett-framework/granian), with **one process and no asyncio event loop in the request path**. The API will look familiar to FastAPI users; underneath it runs like ASP.NET Core.
 
 *A stoop is the falcon's high-speed dive. The name comes from the kestrel, a falcon, which is also where ASP.NET's Kestrel server got its name.*
 
@@ -8,7 +8,7 @@ A FastAPI-style web framework that runs on the [flpit](https://pypi.org/project/
 pip install flpit-stoop          # or: uv add flpit-stoop
 ```
 
-The distribution is `flpit-stoop`; the code lives in the `flpit.stoop` package next to flpit itself (`from flpit.stoop import Stoop`). It installs a `stoop` command (also available as `flpit-stoop`). Requires flpit ≥ 0.5.0: its package is extensible (`pkgutil.extend_path`), so `flpit.stoop` also imports from editable/dev installs, and it has the public `ThreadPool.queue` stoop dispatches with.
+The distribution is `flpit-stoop`; the code lives in the `flpit.stoop` package next to flpit itself (`from flpit.stoop import Stoop`). It installs a `stoop` command (also available as `flpit-stoop`). Requires flpit 0.5.2 or newer: its package is extensible (`pkgutil.extend_path`), so `flpit.stoop` also imports from editable/dev installs, and it has the public `ThreadPool.queue` stoop dispatches with.
 
 ```python
 from dataclasses import dataclass
@@ -126,6 +126,7 @@ class GitHubApi:
 - **`warm=True`:** creates the client on every loop before the loop takes work.
 - **Closing:** the clients close with their loop and when the app shuts down.
 - **`Loop[T]` parameters:** `@asyncio_task` functions with `client: Loop[httpx.AsyncClient] = injected` receive the same instances.
+- **Call them from `async def` handlers.** From a sync handler, the worker blocks for the whole call while the work runs on a loop: in a test with Redis, about half the throughput of an async handler.
 - **Thread-safe async clients:** a client like pyreqwest's `Client` needs none of this. Register it as a plain singleton.
 
 ### Cooperative cancellation
@@ -166,41 +167,31 @@ with Server(app, host="0.0.0.0", port=8000,
 
 ## Benchmarks
 
-### stoop vs. standard FastAPI
+### stoop vs. standard FastAPI: one Redis round trip per request
 
-`uv run --group bench python bench/compare_fastapi.py` (options and setup in [`bench/README.md`](bench/README.md)) compares stoop with the stack most FastAPI apps run on: `fastapi[standard]` served by uvicorn with uvloop and httptools, which is what `fastapi run` uses. All versions are the latest releases: FastAPI 0.165.0, uvicorn 0.54.0, uvloop 0.23.0, pydantic 2.14.4, starlette 1.10.0.
+`uv run --group bench python bench/compare_fastapi.py --endpoints redis-sync,redis-async --server-cpus 0-2 --client-cpus 4-7` (setup in [`bench/README.md`](bench/README.md)) compares stoop with the stack most FastAPI apps run on: `fastapi[standard]`, served by uvicorn with uvloop and httptools, which is what `fastapi run` uses. Each request sends `PING` to Redis over a pooled connection and waits for `+PONG`: a short piece of real I/O. Both apps speak the protocol by hand with their own I/O, so the numbers compare the runtimes, not a client library. FastAPI uses the plain code a FastAPI app would use: pydantic models, `def` handlers on its thread pool, `async def` handlers with asyncio streams.
 
-Both apps implement the same endpoints the idiomatic way for each framework (dataclasses for stoop, pydantic models for FastAPI; `def` endpoints for sync, `async def` for async). Access logs are off on both. Each cell is the median of 3 runs of 4 s with 32 keep-alive connections.
+Python 3.14.10 free-threaded, 8 CPUs: the server on 3 cores, `oha` (64 connections) on 4 others; Granian 2.8.9, FastAPI 0.165.0, uvicorn 0.54.0. Each cell is the median of 3 runs of 10 s.
 
-| req/s · **Python 3.13** | plaintext | json | async | params |
-|---|---:|---:|---:|---:|
-| stoop (direct host) | 34,100 | 35,497 | 20,097 | 33,852 |
-| FastAPI + uvicorn | 5,154 | 3,346 | 10,185 | 2,951 |
-| FastAPI + uvicorn, 2 workers | 11,164 | 3,478 | 16,161 | 7,438 |
-| **stoop ÷ FastAPI (1 worker)** | **6.6×** | **10.6×** | **2.0×** | **11.5×** |
+| req/s | sync handler | async handler |
+|---|---:|---:|
+| flpit-stoop | 32,828 | 22,952 |
+| FastAPI + uvicorn | 4,323 | 7,730 |
+| FastAPI + uvicorn, 3 workers | 5,781 | 13,884 |
+| **flpit-stoop ÷ FastAPI, 3 workers** | **5.7×** | **1.7×** |
 
-| req/s · **Python 3.14t** (free-threaded) | plaintext | json | async | params |
-|---|---:|---:|---:|---:|
-| stoop (direct host) | 33,434 | 30,658 | 19,882 | 28,987 |
-| FastAPI + uvicorn | 6,968 | 4,564 | 9,643 | 3,963 |
-| FastAPI + uvicorn, 2 workers | 8,779 | 4,600 | 15,704 | 4,874 |
-| **stoop ÷ FastAPI (1 worker)** | **4.8×** | **6.7×** | **2.1×** | **7.3×** |
+| p50 / p99 latency (ms) | sync handler | async handler |
+|---|---:|---:|
+| flpit-stoop | 1.93 / 2.76 | 2.76 / 4.58 |
+| FastAPI + uvicorn | 15.02 / 15.75 | 8.11 / 11.98 |
+| FastAPI + uvicorn, 3 workers | 10.74 / 44.79 | 4.42 / 7.77 |
 
-The endpoints are: `plaintext` returns a fixed string, `json` returns one object, `async` is an `async def` that returns one object, and `params` is `GET /items/{id}?q=&limit=`, which binds a path parameter and query parameters into an object.
+* **Sync is stoop's strongest mode**, as in ASP.NET Core: a blocking call on a pool worker costs less than suspending and resuming a coroutine for a wait this short.
+* **FastAPI is fastest with `async def`**, because the request stays on its event loop. Its `def` handlers go through anyio's thread pool and back to the loop.
+* Without `--endpoints` the script measures plaintext, JSON, an async handler and parameter binding; `--servers ...,kestrel` adds ASP.NET Core on Kestrel in a container. On 4 cores with free-threaded Python 3.14, stoop answers about 113,000 plaintext requests per second; ASP.NET Core on Kestrel reached about 217,000 on the same cores and load.
+* FastAPI on Granian is left out: on free-threaded Python, Granian runs its workers as threads of one process, each with its own asyncio event loop, and an asyncio connection only works on the loop that opened it.
 
-* The biggest gaps are on sync `def` endpoints. FastAPI sends each one through anyio's thread pool and back to the event loop. stoop runs them in a single pool work item with no coroutine.
-* On `async def` endpoints FastAPI is at its best, because the request stays on the event loop, and stoop is still about 2× faster.
-
-**With a native load generator.** The tables above were measured with the Python load generator. A later run on the same 2-vCPU sandbox used `oha` (Python 3.14t, 64 connections, 3 s, 1 round), with the server pinned to one core and `oha` to the other:
-
-| req/s · 1 server core | plaintext | json | async | params |
-|---|---:|---:|---:|---:|
-| flpit-stoop | 54,234 | 43,380 | 25,024 | 34,408 |
-| FastAPI + uvicorn | 5,158 | 3,558 | 9,819 | 2,849 |
-
-p99 latency was 2.5–4.9 ms for flpit-stoop and 10–45 ms for FastAPI. For real hardware see [`bench/README.md`](bench/README.md).
-
-**Caveats.** These numbers come from a **2-vCPU sandbox**. The Python load generator runs on the same CPUs and tops out at about 35k req/s, so it caps stoop's numbers. Without a network, an in-process microbenchmark of stoop's dispatcher alone reaches about 90–120k req/s. Treat the table as a relative comparison, and rerun it on your own hardware with a native load tool such as `wrk` or `oha` for absolute numbers.
+Rerun it on your own hardware; numbers from another machine only compare relatively.
 
 ### Host modes
 
@@ -224,4 +215,4 @@ UV_PROJECT_ENVIRONMENT=.venv-3.13 uv run --python 3.13 pytest    # GIL build
 uvx ruff check src tests bench
 ```
 
-The 118 tests cover the DI container, routing, binding, the app pipeline, OpenAPI, the I/O bridges, the dispatcher, the CLI and the example app. They also include end-to-end socket tests that run against **both** hosts: keep-alive, large bodies, concurrency, streaming, disconnect-driven cancellation, WebSockets, and graceful drain.
+The 357 tests cover the DI container, routing, binding, the app pipeline, OpenAPI, the I/O bridges, the dispatcher, `TestServer`, the CLI and the example app. They also include end-to-end socket tests that run against **both** hosts: keep-alive, large bodies, concurrency, streaming, disconnect-driven cancellation, WebSockets, and graceful drain.
