@@ -297,3 +297,7 @@ also where that way of working gets tested in the open. The code is backed by a 
 that runs in CI on Linux, macOS and Windows for every supported Python version, plus a weekly
 differential check against ASP.NET Core and a weekly soak test under load.
 <!-- end of riemar's section -->
+
+## License
+
+flpit-stoop is MIT licensed (`LICENSE`).
